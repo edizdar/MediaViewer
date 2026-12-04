@@ -111,6 +111,7 @@ class MainWindow(QMainWindow):
         # Update notification banner (hidden by default)
         self._update_banner = UpdateNotificationBanner(self)
         self._update_banner.view_details_requested.connect(self._show_update_dialog)
+        self._update_banner.download_requested.connect(self._start_update_download)
         main_layout.addWidget(self._update_banner)
 
         # ── Content area: playlist | stack | adjustments ──
@@ -194,11 +195,22 @@ class MainWindow(QMainWindow):
         if success and info and info.is_newer:
             self._update_banner.show_update(info)
 
-    def _show_update_dialog(self, info: UpdateInfo) -> None:
+    def _show_update_dialog(self, info: UpdateInfo, auto_start: bool = False) -> None:
         """Display the update changelog modal."""
         from app.updater import UpdateDialog
-        dlg = UpdateDialog(info, self)
+        dlg = UpdateDialog(info, self, auto_start=auto_start)
         dlg.exec()
+
+    def _start_update_download(self, info: UpdateInfo) -> None:
+        """Start in-place self-update if running as frozen Windows exe, else open browser."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from app.updater import can_self_update
+
+        if can_self_update(info.download_url):
+            self._show_update_dialog(info, auto_start=True)
+        else:
+            QDesktopServices.openUrl(QUrl(info.download_url))
 
     def _connect_signals(self) -> None:
         """Wire up all signals between components."""
@@ -839,10 +851,10 @@ class MainWindow(QMainWindow):
         self._manual_update_worker = UpdateCheckWorker(self)
 
         def on_finished(success: bool, info: Optional[UpdateInfo], msg: str) -> None:
-            if success and info is not None:
+            if success and info is not None and info.is_newer:
                 self._show_update_dialog(info)
             else:
-                if success and info is None:
+                if success:
                     txt = f"En son sürümü kullanıyorsunuz (v{__version__})" if cur_lang == "tr" else f"You are using the latest version (v{__version__})"
                 else:
                     txt = "Güncelleme sunucusuna bağlanılamadı" if cur_lang == "tr" else "Could not reach update server"

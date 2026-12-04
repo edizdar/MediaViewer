@@ -1,19 +1,27 @@
 """Update checker and notification system for Media Viewer using GitHub Releases API."""
 
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
+import time
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional, Tuple
 
-from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
     QVBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QTextBrowser,
 )
@@ -107,14 +115,184 @@ class UpdateCheckWorker(QThread):
             self.finished_check.emit(False, None, "Güncelleme sunucusuna bağlanılamadı.")
 
 
-class UpdateDialog(QDialog):
-    """Modern modal dialog displaying detailed update changelog and download action."""
+def can_self_update(download_url: str) -> bool:
+    """Return True if running as a frozen Windows .exe and download_url points to an .exe."""
+    return (
+        sys.platform == "win32"
+        and bool(getattr(sys, "frozen", False))
+        and Path(sys.executable).suffix.lower() == ".exe"
+        and download_url.lower().endswith(".exe")
+    )
 
-    def __init__(self, info: UpdateInfo, parent=None) -> None:
+
+def _pick_temp_download_path(target_exe: Path) -> Path:
+    """Choose a writable temp path for downloading the new executable (prefer same directory)."""
+    candidate = target_exe.with_name(f"{target_exe.stem}.update_tmp.exe")
+    try:
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        with open(candidate, "wb"):
+            pass
+        candidate.unlink(missing_ok=True)
+        return candidate
+    except OSError:
+        return Path(tempfile.gettempdir()) / f"MediaViewer_update_{os.getpid()}.exe"
+
+
+class UpdateDownloadWorker(QThread):
+    """Downloads a new MediaViewer.exe in the background with progress and validation."""
+
+    progress = Signal(int, int)  # (downloaded_bytes, total_bytes)
+    finished_download = Signal(bool, str, str)  # (success, temp_exe_path, error_msg)
+
+    def __init__(self, download_url: str, target_exe: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._download_url = download_url
+        self._target_exe = target_exe
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        temp_path = _pick_temp_download_path(self._target_exe)
+        try:
+            req = urllib.request.Request(
+                self._download_url,
+                headers={"User-Agent": "MediaViewer-Updater"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                total_str = resp.headers.get("Content-Length")
+                total_bytes = int(total_str) if total_str and total_str.isdigit() else 0
+                downloaded = 0
+                last_emit = 0.0
+
+                with open(temp_path, "wb") as out_f:
+                    while True:
+                        if self._cancelled:
+                            break
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.1 or (total_bytes > 0 and downloaded >= total_bytes):
+                            self.progress.emit(downloaded, total_bytes)
+                            last_emit = now
+
+            if self._cancelled:
+                temp_path.unlink(missing_ok=True)
+                return
+
+            # Validate downloaded executable
+            if not temp_path.is_file():
+                self.finished_download.emit(False, "", "İndirilen dosya oluşturulamadı.")
+                return
+
+            actual_size = temp_path.stat().st_size
+            if actual_size < 1_000_000:
+                temp_path.unlink(missing_ok=True)
+                self.finished_download.emit(False, "", "İndirilen dosya beklenenden küçük.")
+                return
+
+            if total_bytes > 0 and actual_size != total_bytes:
+                temp_path.unlink(missing_ok=True)
+                self.finished_download.emit(False, "", "İndirme eksik tamamlandı.")
+                return
+
+            with open(temp_path, "rb") as check_f:
+                magic = check_f.read(2)
+            if magic != b"MZ":
+                temp_path.unlink(missing_ok=True)
+                self.finished_download.emit(False, "", "Geçersiz Windows çalıştırılabilir dosyası.")
+                return
+
+            self.progress.emit(actual_size, total_bytes or actual_size)
+            self.finished_download.emit(True, str(temp_path), "")
+        except Exception as e:
+            temp_path.unlink(missing_ok=True)
+            if not self._cancelled:
+                self.finished_download.emit(False, "", str(e))
+
+
+def _build_updater_batch_script(target_exe: Path, new_exe_path: Path, pid: int) -> str:
+    """Build a UTF-8 Windows batch script that replaces target_exe after pid exits and relaunches it."""
+    target_str = str(target_exe)
+    new_str = str(new_exe_path)
+    return (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        f'set "TARGET={target_str}"\r\n'
+        f'set "NEWFILE={new_str}"\r\n'
+        f'set "PID={pid}"\r\n'
+        "\r\n"
+        "set /a tries=0\r\n"
+        ":wait_loop\r\n"
+        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+        "if not errorlevel 1 (\r\n"
+        "    set /a tries+=1\r\n"
+        "    if %tries% LSS 25 (\r\n"
+        "        ping 127.0.0.1 -n 2 >nul\r\n"
+        "        goto wait_loop\r\n"
+        "    )\r\n"
+        ")\r\n"
+        "\r\n"
+        "set /a move_tries=0\r\n"
+        ":move_loop\r\n"
+        'move /Y "%NEWFILE%" "%TARGET%" >nul 2>&1\r\n'
+        "if errorlevel 1 (\r\n"
+        '    copy /Y "%NEWFILE%" "%TARGET%" >nul 2>&1\r\n'
+        "    if not errorlevel 1 (\r\n"
+        '        del /F /Q "%NEWFILE%" >nul 2>&1\r\n'
+        "        goto launch\r\n"
+        "    )\r\n"
+        "    set /a move_tries+=1\r\n"
+        "    if %move_tries% LSS 20 (\r\n"
+        "        ping 127.0.0.1 -n 2 >nul\r\n"
+        "        goto move_loop\r\n"
+        "    )\r\n"
+        "    goto cleanup\r\n"
+        ")\r\n"
+        "\r\n"
+        ":launch\r\n"
+        'start "" "%TARGET%"\r\n'
+        "\r\n"
+        ":cleanup\r\n"
+        'del /F /Q "%~f0" >nul 2>&1\r\n'
+    )
+
+
+def apply_windows_self_update(
+    new_exe_path: Path, target_exe: Optional[Path] = None
+) -> bool:
+    """Spawn a detached hidden batch helper to replace the running exe and relaunch."""
+    target = (target_exe or Path(sys.executable)).resolve()
+    bat_path = Path(tempfile.gettempdir()) / f"mediaviewer_updater_{os.getpid()}.bat"
+    script_content = _build_updater_batch_script(target, new_exe_path.resolve(), os.getpid())
+    bat_path.write_text(script_content, encoding="utf-8")
+
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+        subprocess, "DETACHED_PROCESS", 0
+    )
+    subprocess.Popen(
+        ["cmd.exe", "/c", str(bat_path)],
+        creationflags=creation_flags,
+        close_fds=True,
+    )
+    return True
+
+
+class UpdateDialog(QDialog):
+    """Modern modal dialog displaying detailed update changelog and in-place self-update."""
+
+    def __init__(self, info: UpdateInfo, parent=None, auto_start: bool = False) -> None:
         super().__init__(parent)
         self._info = info
+        self._can_self_update = can_self_update(info.download_url)
+        self._fallback_to_browser = False
+        self._download_worker: Optional[UpdateDownloadWorker] = None
         self.setWindowTitle(loc("update_dialog_title"))
-        self.resize(580, 440)
+        self.resize(580, 460)
 
         self.setStyleSheet(
             """
@@ -130,6 +308,23 @@ class UpdateDialog(QDialog):
             QLabel#verLabel {
                 color: #a6adc8;
                 font-size: 13px;
+            }
+            QLabel#statusLabel {
+                color: #89b4fa;
+                font-size: 12px;
+            }
+            QProgressBar {
+                background-color: #181825;
+                border: 1px solid #313244;
+                border-radius: 6px;
+                height: 14px;
+                text-align: center;
+                color: #cdd6f4;
+                font-size: 11px;
+            }
+            QProgressBar::chunk {
+                background-color: #3b82f6;
+                border-radius: 5px;
             }
             QTextBrowser {
                 background-color: #181825;
@@ -152,6 +347,10 @@ class UpdateDialog(QDialog):
             }
             QPushButton#downloadBtn:hover {
                 background-color: #106ebe;
+            }
+            QPushButton#downloadBtn:disabled {
+                background-color: #45475a;
+                color: #9399b2;
             }
             QPushButton#laterBtn {
                 background-color: #313244;
@@ -201,23 +400,43 @@ class UpdateDialog(QDialog):
         browser.setHtml(formatted_body)
         layout.addWidget(browser)
 
+        # Progress UI (hidden until download starts)
+        self._status_label = QLabel("")
+        self._status_label.setObjectName("statusLabel")
+        self._status_label.hide()
+        layout.addWidget(self._status_label)
+
+        self._progress_bar = QProgressBar()
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.hide()
+        layout.addWidget(self._progress_bar)
+
         # Buttons
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
-        later_btn = QPushButton(loc("update_dialog_later"))
-        later_btn.setObjectName("laterBtn")
-        later_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        later_btn.clicked.connect(self.reject)
-        btn_layout.addWidget(later_btn)
+        self._later_btn = QPushButton(loc("update_dialog_later"))
+        self._later_btn.setObjectName("laterBtn")
+        self._later_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._later_btn.clicked.connect(self.reject)
+        btn_layout.addWidget(self._later_btn)
 
-        download_btn = QPushButton(loc("update_dialog_dl_btn"))
-        download_btn.setObjectName("downloadBtn")
-        download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        download_btn.clicked.connect(self._on_download_clicked)
-        btn_layout.addWidget(download_btn)
+        dl_text = (
+            loc("update_dialog_install_btn")
+            if self._can_self_update
+            else loc("update_dialog_dl_btn")
+        )
+        self._download_btn = QPushButton(dl_text)
+        self._download_btn.setObjectName("downloadBtn")
+        self._download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._download_btn.clicked.connect(self._on_download_clicked)
+        btn_layout.addWidget(self._download_btn)
 
         layout.addLayout(btn_layout)
+
+        if auto_start and self._can_self_update:
+            QTimer.singleShot(100, self._on_download_clicked)
 
     def _format_changelog_html(self, text: str) -> str:
         if not text:
@@ -228,14 +447,80 @@ class UpdateDialog(QDialog):
         return f"<div style='color: #cdd6f4;'>{html}</div>"
 
     def _on_download_clicked(self) -> None:
-        QDesktopServices.openUrl(QUrl(self._info.download_url))
-        self.accept()
+        if not self._can_self_update or self._fallback_to_browser:
+            QDesktopServices.openUrl(QUrl(self._info.download_url))
+            self.accept()
+            return
+
+        self._download_btn.setEnabled(False)
+        self._later_btn.setText(loc("update_dialog_cancel"))
+        self._status_label.setStyleSheet("color: #89b4fa; font-size: 12px;")
+        self._status_label.setText(loc("update_downloading_unknown").format(0.0))
+        self._status_label.show()
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.show()
+
+        self._download_worker = UpdateDownloadWorker(
+            self._info.download_url,
+            Path(sys.executable).resolve(),
+            self,
+        )
+        self._download_worker.progress.connect(self._on_download_progress)
+        self._download_worker.finished_download.connect(self._on_download_finished)
+        self._download_worker.start()
+
+    def _on_download_progress(self, downloaded: int, total: int) -> None:
+        dl_mb = downloaded / (1024 * 1024)
+        if total > 0:
+            total_mb = total / (1024 * 1024)
+            pct = min(100, int((downloaded * 100) / total))
+            self._progress_bar.setRange(0, 100)
+            self._progress_bar.setValue(pct)
+            self._status_label.setText(
+                loc("update_downloading").format(dl_mb, total_mb, pct)
+            )
+        else:
+            self._progress_bar.setRange(0, 0)
+            self._status_label.setText(loc("update_downloading_unknown").format(dl_mb))
+
+    def _on_download_finished(self, success: bool, temp_path: str, error_msg: str) -> None:
+        if success and temp_path:
+            self._progress_bar.setRange(0, 100)
+            self._progress_bar.setValue(100)
+            self._status_label.setStyleSheet("color: #a6e3a1; font-size: 12px;")
+            self._status_label.setText(loc("update_applying"))
+            self._later_btn.setEnabled(False)
+            QApplication.processEvents()
+            try:
+                apply_windows_self_update(Path(temp_path))
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+                return
+            except Exception as e:
+                error_msg = str(e)
+
+        self._status_label.setStyleSheet("color: #f38ba8; font-size: 12px;")
+        self._status_label.setText(loc("update_download_failed").format(error_msg))
+        self._fallback_to_browser = True
+        self._download_btn.setText(loc("update_open_browser"))
+        self._download_btn.setEnabled(True)
+        self._later_btn.setText(loc("update_dialog_later"))
+        self._later_btn.setEnabled(True)
+
+    def reject(self) -> None:
+        if self._download_worker is not None and self._download_worker.isRunning():
+            self._download_worker.cancel()
+            self._download_worker.wait(2000)
+        super().reject()
 
 
 class UpdateNotificationBanner(QFrame):
     """Non-intrusive floating banner that slides in at the top of the main window."""
 
     view_details_requested = Signal(object)  # emitted with UpdateInfo
+    download_requested = Signal(object)  # emitted with UpdateInfo
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -341,4 +626,4 @@ class UpdateNotificationBanner(QFrame):
 
     def _on_download_clicked(self) -> None:
         if self._info:
-            QDesktopServices.openUrl(QUrl(self._info.download_url))
+            self.download_requested.emit(self._info)
