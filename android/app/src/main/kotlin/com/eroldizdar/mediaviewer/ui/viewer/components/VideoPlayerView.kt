@@ -20,8 +20,18 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -115,6 +125,10 @@ fun VideoPlayerView(
     controlsVisible: Boolean,
     onToggleControls: () -> Unit,
     onTrimClicked: ((Long) -> Unit)? = null,
+    playPauseFocusRequester: FocusRequester? = null,
+    onDpadUpFromControls: () -> Unit = {},
+    onDpadDownFromControls: () -> Unit = {},
+    remoteCommand: Pair<Long, String>? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -179,6 +193,46 @@ fun VideoPlayerView(
     var volumePercent by remember { mutableIntStateOf(50) }
     var seekNoticeText by remember { mutableStateOf<String?>(null) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+
+    // Handle TV remote playback commands (Play/Pause, Seek +/-10s, Quality menu)
+    LaunchedEffect(remoteCommand, isCurrentPage) {
+        if (!isCurrentPage || remoteCommand == null) return@LaunchedEffect
+        when (remoteCommand.second) {
+            "PLAY_PAUSE" -> {
+                if (exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                } else {
+                    playerErrorMessage = null
+                    if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                        exoPlayer.seekTo(0)
+                    }
+                    if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
+                        exoPlayer.prepare()
+                    }
+                    exoPlayer.play()
+                }
+            }
+            "SEEK_FORWARD" -> {
+                if (!isLiveStream && duration > 0) {
+                    val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(duration)
+                    exoPlayer.seekTo(target)
+                    currentPosition = target
+                    seekNoticeText = "+10 sn"
+                }
+            }
+            "SEEK_BACKWARD" -> {
+                if (!isLiveStream && duration > 0) {
+                    val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                    exoPlayer.seekTo(target)
+                    currentPosition = target
+                    seekNoticeText = "-10 sn"
+                }
+            }
+            "QUALITY_MENU" -> {
+                showQualityMenu = true
+            }
+        }
+    }
 
     // Load media item into player
     LaunchedEffect(item.uriString) {
@@ -602,6 +656,22 @@ fun VideoPlayerView(
                     }
 
                     // Action Buttons Row
+                    val controlKeyNav = Modifier.onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            when (event.nativeKeyEvent.keyCode) {
+                                AndroidKeyEvent.KEYCODE_DPAD_UP -> {
+                                    onDpadUpFromControls()
+                                    true
+                                }
+                                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    onDpadDownFromControls()
+                                    true
+                                }
+                                else -> false
+                            }
+                        } else false
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -609,14 +679,15 @@ fun VideoPlayerView(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             // Aspect ratio mode toggle
-                            IconButton(
+                            VideoControlFocusButton(
                                 onClick = {
                                     resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
                                         AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                     } else {
                                         AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     }
-                                }
+                                },
+                                modifier = controlKeyNav
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.FitScreen,
@@ -626,7 +697,7 @@ fun VideoPlayerView(
                             }
 
                             // Snapshot / Anlık Görüntü Yakala
-                            IconButton(
+                            VideoControlFocusButton(
                                 onClick = {
                                     playerViewRef?.let { pv ->
                                         captureVideoFrame(context, pv) { bmp ->
@@ -637,7 +708,8 @@ fun VideoPlayerView(
                                             }
                                         }
                                     }
-                                }
+                                },
+                                modifier = controlKeyNav
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
@@ -648,14 +720,23 @@ fun VideoPlayerView(
 
                             // Quality Selector Button
                             Box {
+                                var qualityFocused by remember { mutableStateOf(false) }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (selectedQualityLabel != "Otomatik") AccentBlue else DarkSurface,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp)
+                                        .border(
+                                            width = if (qualityFocused) 2.dp else 0.dp,
+                                            color = if (qualityFocused) AccentCyan else Color.Transparent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
+                                            .then(controlKeyNav)
+                                            .onFocusChanged { qualityFocused = it.isFocused }
                                             .clickable { showQualityMenu = true }
                                             .padding(horizontal = 8.dp, vertical = 6.dp)
                                     ) {
@@ -718,7 +799,10 @@ fun VideoPlayerView(
 
                             // Video Trim button (only if not live)
                             if (!isLiveStream && onTrimClicked != null) {
-                                IconButton(onClick = { onTrimClicked.invoke(duration) }) {
+                                VideoControlFocusButton(
+                                    onClick = { onTrimClicked.invoke(duration) },
+                                    modifier = controlKeyNav
+                                ) {
                                     Icon(
                                         imageVector = Icons.Default.ContentCut,
                                         contentDescription = "Videoyu Kırp",
@@ -734,12 +818,13 @@ fun VideoPlayerView(
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             if (!isLiveStream) {
-                                IconButton(
+                                VideoControlFocusButton(
                                     onClick = {
                                         val target = (exoPlayer.currentPosition - 10000).coerceAtLeast(0L)
                                         exoPlayer.seekTo(target)
                                         currentPosition = target
-                                    }
+                                    },
+                                    modifier = controlKeyNav
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FastRewind,
@@ -750,10 +835,17 @@ fun VideoPlayerView(
                                 }
                             }
 
+                            var playFocused by remember { mutableStateOf(false) }
                             Surface(
                                 shape = CircleShape,
                                 color = AccentBlue,
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .border(
+                                        width = if (playFocused) 3.dp else 0.dp,
+                                        color = if (playFocused) AccentCyan else Color.Transparent,
+                                        shape = CircleShape
+                                    )
                             ) {
                                 IconButton(
                                     onClick = {
@@ -769,7 +861,11 @@ fun VideoPlayerView(
                                             }
                                             exoPlayer.play()
                                         }
-                                    }
+                                    },
+                                    modifier = Modifier
+                                        .then(if (playPauseFocusRequester != null) Modifier.focusRequester(playPauseFocusRequester) else Modifier)
+                                        .then(controlKeyNav)
+                                        .onFocusChanged { playFocused = it.isFocused }
                                 ) {
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -781,12 +877,13 @@ fun VideoPlayerView(
                             }
 
                             if (!isLiveStream) {
-                                IconButton(
+                                VideoControlFocusButton(
                                     onClick = {
                                         val target = (exoPlayer.currentPosition + 10000).coerceAtMost(duration)
                                         exoPlayer.seekTo(target)
                                         currentPosition = target
-                                    }
+                                    },
+                                    modifier = controlKeyNav
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FastForward,
@@ -797,13 +894,14 @@ fun VideoPlayerView(
                                 }
                             } else {
                                 // Reconnect button for live stream
-                                IconButton(
+                                VideoControlFocusButton(
                                     onClick = {
                                         exoPlayer.seekToDefaultPosition()
                                         exoPlayer.prepare()
                                         exoPlayer.play()
                                         Toast.makeText(context, "Canlı akış yenilendi", Toast.LENGTH_SHORT).show()
-                                    }
+                                    },
+                                    modifier = controlKeyNav
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
@@ -818,12 +916,24 @@ fun VideoPlayerView(
                         // Speed selector (only for regular video files)
                         if (!isLiveStream) {
                             Box {
+                                var speedFocused by remember { mutableStateOf(false) }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = DarkSurface,
-                                    modifier = Modifier.padding(4.dp)
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .border(
+                                            width = if (speedFocused) 2.dp else 0.dp,
+                                            color = if (speedFocused) AccentCyan else Color.Transparent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
                                 ) {
-                                    IconButton(onClick = { showSpeedMenu = true }) {
+                                    IconButton(
+                                        onClick = { showSpeedMenu = true },
+                                        modifier = Modifier
+                                            .then(controlKeyNav)
+                                            .onFocusChanged { speedFocused = it.isFocused }
+                                    ) {
                                         Text(
                                             text = "${playbackSpeed}x",
                                             color = AccentBlue,
@@ -926,4 +1036,26 @@ private fun formatMillis(millis: Long): String {
     } else {
         String.format("%02d:%02d", minutes, seconds)
     }
+}
+
+@Composable
+private fun VideoControlFocusButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (isFocused) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = if (isFocused) AccentCyan else Color.Transparent,
+                shape = CircleShape
+            )
+            .onFocusChanged { isFocused = it.isFocused },
+        content = content
+    )
 }

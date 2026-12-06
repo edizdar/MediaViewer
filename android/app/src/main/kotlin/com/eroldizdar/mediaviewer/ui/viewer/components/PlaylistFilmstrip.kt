@@ -1,9 +1,20 @@
 package com.eroldizdar.mediaviewer.ui.viewer.components
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +66,8 @@ fun PlaylistFilmstrip(
     items: List<MediaItem>,
     currentIndex: Int,
     onSelectIndex: (Int) -> Unit,
+    activeItemFocusRequester: FocusRequester? = null,
+    onDpadUp: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -110,6 +123,8 @@ fun PlaylistFilmstrip(
                             item.uriString.startsWith("https://", ignoreCase = true) ||
                             item.uriString.startsWith("rtsp://", ignoreCase = true)
 
+                    var isFocused by remember { mutableStateOf(false) }
+
                     Box(
                         modifier = Modifier
                             .height(60.dp)
@@ -117,11 +132,36 @@ fun PlaylistFilmstrip(
                             .clip(RoundedCornerShape(8.dp))
                             .background(DarkSurface)
                             .border(
-                                width = if (isSelected) 2.dp else 1.dp,
-                                color = if (isSelected) AccentBlue else DarkBorder,
+                                width = when {
+                                    isFocused -> 3.dp
+                                    isSelected -> 2.dp
+                                    else -> 1.dp
+                                },
+                                color = when {
+                                    isFocused -> AccentCyan
+                                    isSelected -> AccentBlue
+                                    else -> DarkBorder
+                                },
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .focusable()
+                            .then(
+                                if (isSelected && activeItemFocusRequester != null) {
+                                    Modifier.focusRequester(activeItemFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .onKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown &&
+                                    event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP
+                                ) {
+                                    onDpadUp()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             .clickable { onSelectIndex(index) }
                     ) {
                         when (item.mediaType) {

@@ -4,7 +4,7 @@
 [![Platform - Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?logo=windows)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
 [![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.4.2-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.4.2)
+[![Version](https://img.shields.io/badge/Version-v1.4.3-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.4.3)
 [![Website](https://img.shields.io/badge/Official%20Website-eroldizdar.tr-blue)](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 **Media Viewer**, hem Windows masaüstü hem de Android için geliştirilmiş; fotoğraflarınızı incelerken aynı zamanda videolarınızı ve ses dosyalarınızı tek bir çatı altında oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.

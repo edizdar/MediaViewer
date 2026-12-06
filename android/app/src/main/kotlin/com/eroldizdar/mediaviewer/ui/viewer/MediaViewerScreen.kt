@@ -16,6 +16,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -146,7 +148,7 @@ fun MediaViewerScreen(
     var showAdjustmentSheet by remember { mutableStateOf(false) }
     var showUpscaleDialog by remember { mutableStateOf(false) }
     var showCropDialog by remember { mutableStateOf(false) }
-    var showPlaylistFilmstrip by remember { mutableStateOf(items.size > 1) }
+    var showPlaylistFilmstrip by remember { mutableStateOf(false) }
     var showTrimSheet by remember { mutableStateOf(false) }
     var trimTotalDurationMs by remember { mutableLongStateOf(0L) }
 
@@ -156,26 +158,52 @@ fun MediaViewerScreen(
 
     val currentItem = items.getOrNull(pagerState.currentPage) ?: items.first()
 
-    // Reset rotation, flip and zoom when user swipes to a different photo
+    // Reset rotation, flip and zoom when user swipes to a different media / IPTV channel
+    var lastInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
     LaunchedEffect(pagerState.currentPage) {
         imageRotation = 0f
         isImageFlipped = false
         isCurrentZoomed = false
-    }
-
-    BackHandler {
-        onBack()
+        controlsVisible = true
+        lastInteractionTime = System.currentTimeMillis()
     }
 
     val focusRequester = remember { FocusRequester() }
     val deleteButtonFocusRequester = remember { FocusRequester() }
     val bookmarkButtonFocusRequester = remember { FocusRequester() }
+    val videoControlsFocusRequester = remember { FocusRequester() }
+    val filmstripFocusRequester = remember { FocusRequester() }
     var isRootFocused by remember { mutableStateOf(false) }
-    var pendingFocusTopBar by remember { mutableStateOf(false) }
+    var pendingFocusTarget by remember { mutableStateOf<String?>(null) } // "TOP", "VIDEO", "FILMSTRIP"
+    var videoRemoteCommand by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
     val isCurrentStream = currentItem.uriString.startsWith("http://") ||
         currentItem.uriString.startsWith("https://") ||
         currentItem.uriString.startsWith("rtsp://")
+
+    // Smart BackHandler: close open menus/overlays/controls first; exit viewer only when screen is already clean
+    BackHandler {
+        when {
+            showViewerTopMenu -> showViewerTopMenu = false
+            showInfoDialog -> showInfoDialog = false
+            showDeleteDialog -> showDeleteDialog = false
+            showViewerSettingsDialog -> showViewerSettingsDialog = false
+            showAdjustmentSheet -> showAdjustmentSheet = false
+            showUpscaleDialog -> showUpscaleDialog = false
+            showCropDialog -> showCropDialog = false
+            showTrimSheet -> showTrimSheet = false
+            showPlaylistFilmstrip -> {
+                showPlaylistFilmstrip = false
+                try { focusRequester.requestFocus() } catch (_: Exception) {}
+            }
+            controlsVisible && (currentItem.mediaType == MediaType.VIDEO || isCurrentStream) -> {
+                controlsVisible = false
+                try { focusRequester.requestFocus() } catch (_: Exception) {}
+            }
+            else -> onBack()
+        }
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -183,21 +211,38 @@ fun MediaViewerScreen(
         } catch (_: Exception) {}
     }
 
-    LaunchedEffect(controlsVisible, pendingFocusTopBar) {
-        if (controlsVisible && pendingFocusTopBar) {
-            pendingFocusTopBar = false
-            delay(100)
+    LaunchedEffect(controlsVisible, showPlaylistFilmstrip, pendingFocusTarget) {
+        val target = pendingFocusTarget
+        if (target != null) {
+            pendingFocusTarget = null
+            delay(120)
             try {
-                if (isCurrentStream) {
-                    bookmarkButtonFocusRequester.requestFocus()
-                } else {
-                    deleteButtonFocusRequester.requestFocus()
+                when (target) {
+                    "TOP" -> {
+                        if (isCurrentStream) bookmarkButtonFocusRequester.requestFocus()
+                        else deleteButtonFocusRequester.requestFocus()
+                    }
+                    "VIDEO" -> videoControlsFocusRequester.requestFocus()
+                    "FILMSTRIP" -> filmstripFocusRequester.requestFocus()
                 }
             } catch (_: Exception) {}
         } else if (!controlsVisible) {
+            showPlaylistFilmstrip = false
             try {
                 focusRequester.requestFocus()
             } catch (_: Exception) {}
+        }
+    }
+
+    val anyModalOpen = showViewerTopMenu || showInfoDialog || showDeleteDialog ||
+        showViewerSettingsDialog || showAdjustmentSheet || showUpscaleDialog ||
+        showCropDialog || showTrimSheet
+
+    // Auto-hide controls & overlay bars after 4 seconds of inactivity during Video / IPTV playback
+    LaunchedEffect(controlsVisible, lastInteractionTime, pagerState.currentPage, anyModalOpen, currentItem.mediaType, isCurrentStream) {
+        if (controlsVisible && !anyModalOpen && (currentItem.mediaType == MediaType.VIDEO || isCurrentStream)) {
+            delay(4000L)
+            controlsVisible = false
         }
     }
 
@@ -208,6 +253,20 @@ fun MediaViewerScreen(
             .focusRequester(focusRequester)
             .onFocusChanged { isRootFocused = it.isFocused }
             .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    lastInteractionTime = System.currentTimeMillis()
+                }
+                false
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastInteractionTime = System.currentTimeMillis()
+                    }
+                }
+            }
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     val keyCode = event.nativeKeyEvent.keyCode
@@ -231,10 +290,52 @@ fun MediaViewerScreen(
                             showViewerTopMenu = true
                             return@onKeyEvent true
                         }
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        AndroidKeyEvent.KEYCODE_MEDIA_PLAY,
+                        AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
+                        AndroidKeyEvent.KEYCODE_SPACE -> {
+                            if (currentItem.mediaType == MediaType.VIDEO) {
+                                controlsVisible = true
+                                videoRemoteCommand = System.currentTimeMillis() to "PLAY_PAUSE"
+                                return@onKeyEvent true
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (currentItem.mediaType == MediaType.VIDEO) {
+                                controlsVisible = true
+                                videoRemoteCommand = System.currentTimeMillis() to "SEEK_FORWARD"
+                                return@onKeyEvent true
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (currentItem.mediaType == MediaType.VIDEO) {
+                                controlsVisible = true
+                                videoRemoteCommand = System.currentTimeMillis() to "SEEK_BACKWARD"
+                                return@onKeyEvent true
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_CHANNEL_UP,
+                        AndroidKeyEvent.KEYCODE_MEDIA_NEXT -> {
+                            if (pagerState.currentPage < items.size - 1) {
+                                scope.launch {
+                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                }
+                                return@onKeyEvent true
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_CHANNEL_DOWN,
+                        AndroidKeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                            if (pagerState.currentPage > 0) {
+                                scope.launch {
+                                    pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                }
+                                return@onKeyEvent true
+                            }
+                        }
                     }
 
                     // Only intercept D-pad navigation when the viewer root itself holds focus.
-                    // When a toolbar button or child control has focus, let Compose handle D-pad focus traversal.
+                    // When a toolbar button, video control, or filmstrip card has focus, let Compose handle D-pad focus traversal.
                     if (!isRootFocused) {
                         return@onKeyEvent false
                     }
@@ -242,9 +343,10 @@ fun MediaViewerScreen(
                     when (keyCode) {
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                             controlsVisible = !controlsVisible
+                            if (!controlsVisible) showPlaylistFilmstrip = false
                             true
                         }
-                        AndroidKeyEvent.KEYCODE_DPAD_LEFT, AndroidKeyEvent.KEYCODE_MEDIA_PREVIOUS, AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
                             if (pagerState.currentPage > 0) {
                                 scope.launch {
                                     pagerState.animateScrollToPage(pagerState.currentPage - 1)
@@ -252,7 +354,7 @@ fun MediaViewerScreen(
                                 true
                             } else false
                         }
-                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT, AndroidKeyEvent.KEYCODE_MEDIA_NEXT, AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (pagerState.currentPage < items.size - 1) {
                                 scope.launch {
                                     pagerState.animateScrollToPage(pagerState.currentPage + 1)
@@ -263,7 +365,7 @@ fun MediaViewerScreen(
                         AndroidKeyEvent.KEYCODE_DPAD_UP -> {
                             if (!controlsVisible) {
                                 controlsVisible = true
-                                pendingFocusTopBar = true
+                                pendingFocusTarget = "TOP"
                             } else {
                                 try {
                                     if (isCurrentStream) {
@@ -276,10 +378,28 @@ fun MediaViewerScreen(
                             true
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                            if (items.size > 1) {
-                                showPlaylistFilmstrip = !showPlaylistFilmstrip
+                            if (currentItem.mediaType == MediaType.VIDEO) {
+                                if (!controlsVisible || showPlaylistFilmstrip) {
+                                    showPlaylistFilmstrip = false
+                                    controlsVisible = true
+                                    pendingFocusTarget = "VIDEO"
+                                } else {
+                                    try {
+                                        videoControlsFocusRequester.requestFocus()
+                                    } catch (_: Exception) {
+                                        pendingFocusTarget = "VIDEO"
+                                    }
+                                }
                                 true
-                            } else false
+                            } else if (items.size > 1) {
+                                controlsVisible = true
+                                showPlaylistFilmstrip = true
+                                pendingFocusTarget = "FILMSTRIP"
+                                true
+                            } else {
+                                controlsVisible = !controlsVisible
+                                true
+                            }
                         }
                         else -> false
                     }
@@ -313,12 +433,25 @@ fun MediaViewerScreen(
                     VideoPlayerView(
                         item = item,
                         isCurrentPage = isCurrent,
-                        controlsVisible = controlsVisible,
+                        controlsVisible = controlsVisible && !showPlaylistFilmstrip,
                         onToggleControls = { controlsVisible = !controlsVisible },
                         onTrimClicked = if (isAdvancedMode) { dur ->
                             trimTotalDurationMs = dur
                             showTrimSheet = true
-                        } else null
+                        } else null,
+                        playPauseFocusRequester = if (isCurrent) videoControlsFocusRequester else null,
+                        onDpadUpFromControls = {
+                            try { focusRequester.requestFocus() } catch (_: Exception) {}
+                        },
+                        onDpadDownFromControls = {
+                            if (items.size > 1) {
+                                showPlaylistFilmstrip = true
+                                pendingFocusTarget = "FILMSTRIP"
+                            } else {
+                                try { focusRequester.requestFocus() } catch (_: Exception) {}
+                            }
+                        },
+                        remoteCommand = if (isCurrent) videoRemoteCommand else null
                     )
                 }
                 MediaType.AUDIO -> {
@@ -643,6 +776,15 @@ fun MediaViewerScreen(
                             onSelectIndex = { targetIdx ->
                                 scope.launch {
                                     pagerState.animateScrollToPage(targetIdx)
+                                }
+                            },
+                            activeItemFocusRequester = filmstripFocusRequester,
+                            onDpadUp = {
+                                showPlaylistFilmstrip = false
+                                if (currentItem.mediaType == MediaType.VIDEO) {
+                                    pendingFocusTarget = "VIDEO"
+                                } else {
+                                    try { focusRequester.requestFocus() } catch (_: Exception) {}
                                 }
                             }
                         )
