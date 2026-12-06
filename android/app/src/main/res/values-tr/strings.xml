@@ -4,6 +4,15 @@
     <string name="tab_photos">Fotoğraflar</string>
     <string name="tab_videos">Videolar</string>
     <string name="tab_audio">Sesler</string>
+    <string name="tab_iptv">IPTV / M3U</string>
+    <string name="iptv_add_stream">Ağ Akışı / URL Ekle</string>
+    <string name="iptv_pick_m3u">Cihazdan M3U Seç</string>
+    <string name="iptv_saved_section">Kayıtlı IPTV &amp; Oynatma Listeleri</string>
+    <string name="iptv_device_m3u_section">Cihazda Bulunan M3U Dosyaları</string>
+    <string name="iptv_no_device_m3u">Cihazda otomatik bulunan .m3u / .m3u8 dosyası yok. "Cihazdan M3U Seç" ile bir kez seçerseniz kalıcı olarak kaydedilir.</string>
+    <string name="iptv_playlist_saved">M3U listesi kaydedildi</string>
+    <string name="update_downloading">İndiriliyor... %d%%</string>
+    <string name="update_download_error">Güncelleme indirilemedi, tarayıcı açılıyor...</string>
     <string name="media_count_format">%d medya ögesi</string>
     <string name="open_file">Dosya Aç</string>
     <string name="refresh">Yenile</string>

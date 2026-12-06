@@ -3,11 +3,16 @@ package com.eroldizdar.mediaviewer.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppUpdateInfo(
     val tagName: String,
@@ -119,6 +124,122 @@ object UpdateChecker {
             isNewer = isNewer,
             currentVersion = currentVersion
         )
+    }
+
+    private val isDownloadingApk = AtomicBoolean(false)
+
+    /**
+     * Downloads the APK exactly once (guarded against double-clicks and browser 302 double-downloads)
+     * into app cache and launches the Android package installer via FileProvider.
+     */
+    suspend fun downloadAndInstallApk(
+        context: Context,
+        url: String,
+        onProgress: (Int) -> Unit
+    ): Boolean {
+        if (!isDownloadingApk.compareAndSet(false, true)) {
+            return true // Already downloading, ignore duplicate triggers
+        }
+
+        return try {
+            val apkFile = withContext(Dispatchers.IO) {
+                val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+                val targetFile = File(updatesDir, "MediaViewer_update.apk")
+                if (targetFile.exists()) targetFile.delete()
+
+                var currentUrl = url
+                var redirects = 0
+                var conn: HttpURLConnection? = null
+                try {
+                    while (redirects < 6) {
+                        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = false
+                            setRequestProperty("User-Agent", "MediaViewer-Android-App")
+                        }
+                        val code = conn.responseCode
+                        if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                            code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                            code == 303 || code == 307 || code == 308
+                        ) {
+                            val nextLocation = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (nextLocation.isNullOrBlank()) return@withContext null
+                            currentUrl = nextLocation
+                            redirects++
+                            continue
+                        }
+                        break
+                    }
+
+                    val activeConn = conn ?: return@withContext null
+                    if (activeConn.responseCode != HttpURLConnection.HTTP_OK) {
+                        activeConn.disconnect()
+                        return@withContext null
+                    }
+
+                    val totalBytes = activeConn.contentLengthLong
+                    var downloadedBytes = 0L
+                    var lastPercent = -1
+
+                    activeConn.inputStream.use { input ->
+                        FileOutputStream(targetFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                if (totalBytes > 0L) {
+                                    val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                    if (pct != lastPercent) {
+                                        lastPercent = pct
+                                        withContext(Dispatchers.Main) { onProgress(pct) }
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                    activeConn.disconnect()
+                    if (targetFile.exists() && targetFile.length() > 100_000L) targetFile else null
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                    if (targetFile.exists()) targetFile.delete()
+                    null
+                }
+            }
+
+            if (apkFile != null) {
+                withContext(Dispatchers.Main) {
+                    val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            apkFile
+                        )
+                    } else {
+                        Uri.fromFile(apkFile)
+                    }
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(installIntent)
+                }
+                true
+            } else {
+                false
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        } finally {
+            isDownloadingApk.set(false)
+        }
     }
 
     fun openDownloadUrl(context: Context, url: String) {

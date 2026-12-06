@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 
 data class GalleryUiState(
     val mediaList: List<MediaItem> = emptyList(),
+    val localM3uFiles: List<MediaItem> = emptyList(),
     val currentFilter: MediaTypeFilter = MediaTypeFilter.ALL,
     val isLoading: Boolean = false,
     val hasPermission: Boolean = false
@@ -48,15 +49,33 @@ class MediaViewModel(
 
     fun setFilter(filter: MediaTypeFilter, context: Context) {
         _galleryState.update { it.copy(currentFilter = filter) }
-        loadMedia(context)
+        if (filter == MediaTypeFilter.IPTV) {
+            loadLocalM3uFiles(context)
+        } else {
+            loadMedia(context)
+        }
+    }
+
+    fun loadLocalM3uFiles(context: Context) {
+        viewModelScope.launch {
+            _galleryState.update { it.copy(isLoading = true) }
+            val m3uFiles = repository.queryLocalM3uFiles(context)
+            _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
+        }
     }
 
     fun loadMedia(context: Context) {
         viewModelScope.launch {
             _galleryState.update { it.copy(isLoading = true) }
             val currentFilter = _galleryState.value.currentFilter
-            val items = repository.queryAllMedia(context, currentFilter)
-            _galleryState.update { it.copy(mediaList = items, isLoading = false) }
+            if (currentFilter == MediaTypeFilter.IPTV) {
+                val m3uFiles = repository.queryLocalM3uFiles(context)
+                _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
+            } else {
+                val items = repository.queryAllMedia(context, currentFilter)
+                val m3uFiles = repository.queryLocalM3uFiles(context)
+                _galleryState.update { it.copy(mediaList = items, localM3uFiles = m3uFiles, isLoading = false) }
+            }
         }
     }
 

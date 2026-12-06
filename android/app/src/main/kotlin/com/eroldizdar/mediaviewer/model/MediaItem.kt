@@ -75,5 +75,6 @@ enum class MediaTypeFilter {
     ALL,
     PHOTOS,
     VIDEOS,
-    AUDIO
+    AUDIO,
+    IPTV
 }

@@ -1,9 +1,9 @@
 {
-  "version": "1.4.1",
-  "tag_name": "v1.4.1",
-  "release_name": "Media Viewer v1.4.1",
-  "changelog": "• Android TV Box kumanda (D-pad) odak navigasyonu düzeltildi: Yukarı tuşu ile üst bardaki Sil / Paylaş / Geri / Menü butonlarına doğrudan geçiş ve görünür odak çerçevesi eklendi\n• Android galeri listeleme ekranına uzun basma (dokunmatik / TV kumandası OK basılı tutma veya Menü tuşu) ile Aç / Paylaş / Dosya Bilgileri / Sil menüsü eklendi\n• Android 7–9 (API 24–28) MediaMetadataRetriever çökmesi, duplicate grid/pager key ve video kırpma yönlendirme hataları giderildi\n• Windows: Akış yer imi NameError çökmesi, açık video silme kilidi, diyaloglarda kısayol çakışması, dil seçici ve M3U oynatma listesi açma hataları düzeltildi",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.1/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.1/MediaViewer_v1.4.1.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.1"
+  "version": "1.4.2",
+  "tag_name": "v1.4.2",
+  "release_name": "Media Viewer v1.4.2",
+  "changelog": "• Android & Android TV Box ana ekranına ayrı 'IPTV / M3U' sekmesi ve üst bara hızlı IPTV ikonu eklendi\n• Cihazdaki .m3u / .m3u8 dosyalarını otomatik tarama ve 'Cihazdan M3U Seç' ile kalıcı kaydetme desteği eklendi\n• Android güncelleme sistemi uygulama içi tekil APK indirici + otomatik kurulum ekranına geçirildi (çift indirme sorunu giderildi)\n• Windows: Ağ Akışı penceresine otomatik yerel M3U tarama sekmesi ve ana ekrana hızlı IPTV / M3U açma butonu eklendi",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.2/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.2/MediaViewer_v1.4.2.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.2"
 }

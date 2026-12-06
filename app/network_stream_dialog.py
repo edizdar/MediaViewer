@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QMessageBox,
+    QFileDialog,
 )
 
 from app.localization import loc
@@ -54,9 +55,10 @@ DEFAULT_SAMPLE_STREAMS = [
 
 
 class NetworkStreamDialog(QDialog):
-    """Dialog allowing users to enter a network stream URL or pick from saved streams."""
+    """Dialog allowing users to enter a network stream URL, pick from saved streams, or open auto-discovered M3U files."""
 
     stream_selected = Signal(str, str, str)  # url, name, buffer_mode
+    m3u_file_selected = Signal(str)          # local .m3u / .m3u8 file path
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -104,6 +106,7 @@ class NetworkStreamDialog(QDialog):
         self._tabs = QTabWidget()
         self._tabs.addTab(self._create_new_stream_tab(), "Yeni Akış Aç")
         self._tabs.addTab(self._create_saved_streams_tab(), "Kayıtlı Akışlar")
+        self._tabs.addTab(self._create_local_m3u_tab(), "📂 M3U Listeleri")
         main_layout.addWidget(self._tabs)
 
         # Dialog Buttons
@@ -197,6 +200,96 @@ class NetworkStreamDialog(QDialog):
 
         return widget
 
+    def _create_local_m3u_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setSpacing(8)
+
+        header_row = QHBoxLayout()
+        header_row.addWidget(QLabel("Bilgisayarda Otomatik Bulunan M3U / M3U8 Dosyaları:"))
+        header_row.addStretch()
+        pick_btn = QPushButton("📂 M3U Dosyası Seç...")
+        pick_btn.clicked.connect(self._on_pick_local_m3u)
+        header_row.addWidget(pick_btn)
+        layout.addLayout(header_row)
+
+        self._local_m3u_list = QListWidget()
+        self._local_m3u_list.itemDoubleClicked.connect(self._on_local_m3u_double_clicked)
+        self._populate_local_m3u_list()
+        layout.addWidget(self._local_m3u_list)
+
+        hint = QLabel("💡 <i>İndirilenler, Masaüstü, Belgeler ve Videolar klasörleri otomatik taranır. Açılan listeler otomatik kaydedilir.</i>")
+        hint.setStyleSheet("color: #a6adc8; font-size: 11px;")
+        layout.addWidget(hint)
+        return widget
+
+    def _scan_local_m3u_files(self) -> list[Path]:
+        found: list[Path] = []
+        seen: set[str] = set()
+        home = Path.home()
+        search_dirs = [
+            home / "Downloads",
+            home / "Desktop",
+            home / "Documents",
+            home / "Videos",
+        ]
+        for d in search_dirs:
+            if not d.is_dir():
+                continue
+            try:
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.lower() in (".m3u", ".m3u8"):
+                        key = str(p.resolve()).lower()
+                        if key not in seen:
+                            seen.add(key)
+                            found.append(p)
+            except OSError:
+                continue
+        found.sort(key=lambda x: x.stat().st_mtime if x.exists() else 0, reverse=True)
+        return found
+
+    def _populate_local_m3u_list(self) -> None:
+        self._local_m3u_list.clear()
+        files = self._scan_local_m3u_files()
+        if not files:
+            empty = QListWidgetItem("Otomatik bulunan .m3u / .m3u8 dosyası yok — yukarıdan 'M3U Dosyası Seç...' ile ekleyebilirsiniz.")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._local_m3u_list.addItem(empty)
+            return
+        for p in files:
+            item = QListWidgetItem(f"📋 {p.name}\n  {p}")
+            item.setData(Qt.ItemDataRole.UserRole, str(p))
+            self._local_m3u_list.addItem(item)
+
+    def _on_pick_local_m3u(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "M3U / M3U8 Oynatma Listesi Seç",
+            "",
+            "M3U Oynatma Listeleri (*.m3u *.m3u8);;Tüm Dosyalar (*)",
+        )
+        if file_path:
+            self._open_and_remember_local_m3u(file_path)
+
+    def _on_local_m3u_double_clicked(self, item: QListWidgetItem) -> None:
+        path_str = item.data(Qt.ItemDataRole.UserRole)
+        if path_str:
+            self._open_and_remember_local_m3u(path_str)
+
+    def _open_and_remember_local_m3u(self, path_str: str) -> None:
+        p = Path(path_str)
+        if p.is_file():
+            self._saved_streams = [s for s in self._saved_streams if s.get("url") != str(p)]
+            self._saved_streams.insert(0, {
+                "name": f"📋 {p.name}",
+                "url": str(p),
+                "buffer_mode": "balanced",
+            })
+            self._save_streams_to_disk()
+            self._populate_saved_list()
+            self.m3u_file_selected.emit(str(p))
+            self.accept()
+
     def _populate_saved_list(self) -> None:
         self._stream_list.clear()
         for s in self._saved_streams:
@@ -240,7 +333,7 @@ class NetworkStreamDialog(QDialog):
 
             self.stream_selected.emit(url, name, buffer_mode)
             self.accept()
-        else:
+        elif self._tabs.currentIndex() == 1:
             # From Saved Streams Tab
             cur_item = self._stream_list.currentItem()
             if not cur_item:
@@ -248,21 +341,37 @@ class NetworkStreamDialog(QDialog):
                 return
             data = cur_item.data(Qt.ItemDataRole.UserRole)
             if data:
-                self.stream_selected.emit(
-                    data.get("url", ""),
-                    data.get("name", "Akış"),
-                    data.get("buffer_mode", "balanced")
-                )
+                url_val = data.get("url", "")
+                if Path(url_val).is_file() and url_val.lower().endswith((".m3u", ".m3u8")):
+                    self.m3u_file_selected.emit(url_val)
+                else:
+                    self.stream_selected.emit(
+                        url_val,
+                        data.get("name", "Akış"),
+                        data.get("buffer_mode", "balanced")
+                    )
                 self.accept()
+        else:
+            # From Local M3U Tab
+            cur_item = self._local_m3u_list.currentItem()
+            path_str = cur_item.data(Qt.ItemDataRole.UserRole) if cur_item else None
+            if not path_str:
+                QMessageBox.warning(self, "Uyarı", "Lütfen listeden bir M3U dosyası seçin.")
+                return
+            self._open_and_remember_local_m3u(path_str)
 
     def _on_saved_item_double_clicked(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.ItemDataRole.UserRole)
         if data:
-            self.stream_selected.emit(
-                data.get("url", ""),
-                data.get("name", "Akış"),
-                data.get("buffer_mode", "balanced")
-            )
+            url_val = data.get("url", "")
+            if Path(url_val).is_file() and url_val.lower().endswith((".m3u", ".m3u8")):
+                self.m3u_file_selected.emit(url_val)
+            else:
+                self.stream_selected.emit(
+                    url_val,
+                    data.get("name", "Akış"),
+                    data.get("buffer_mode", "balanced")
+                )
             self.accept()
 
     def _on_save_only_clicked(self) -> None:

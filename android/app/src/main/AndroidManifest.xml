@@ -4,6 +4,8 @@
 
     <!-- Network Permission for GitHub Update Checks -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Permission for single in-app APK update installation -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Media Read & Write Permissions -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -90,6 +92,16 @@
                 <data android:pathPattern=".*\\.m3u8" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

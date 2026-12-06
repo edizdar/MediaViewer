@@ -4,6 +4,15 @@
     <string name="tab_photos">Photos</string>
     <string name="tab_videos">Videos</string>
     <string name="tab_audio">Audio</string>
+    <string name="tab_iptv">IPTV / M3U</string>
+    <string name="iptv_add_stream">Add Stream / URL</string>
+    <string name="iptv_pick_m3u">Pick M3U File</string>
+    <string name="iptv_saved_section">Saved IPTV &amp; Playlists</string>
+    <string name="iptv_device_m3u_section">M3U Files Found on Device</string>
+    <string name="iptv_no_device_m3u">No .m3u / .m3u8 files found automatically. Pick a file once with "Pick M3U File" to save it permanently.</string>
+    <string name="iptv_playlist_saved">M3U playlist saved</string>
+    <string name="update_downloading">Downloading... %d%%</string>
+    <string name="update_download_error">Could not download update, opening browser...</string>
     <string name="media_count_format">%d media items</string>
     <string name="open_file">Open File</string>
     <string name="refresh">Refresh</string>

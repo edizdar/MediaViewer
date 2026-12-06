@@ -17,10 +17,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import com.eroldizdar.mediaviewer.data.SavedStream
+import com.eroldizdar.mediaviewer.data.StreamManager
+import com.eroldizdar.mediaviewer.util.M3uParser
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -165,6 +174,46 @@ fun GalleryScreen(
         }
     }
 
+    var savedStreams by remember { mutableStateOf(StreamManager.getSavedStreams(context)) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableStateOf(0) }
+
+    // Dedicated M3U / M3U8 Picker: persists read permission & saves to IPTV list permanently
+    val m3uPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            var displayName = uri.lastPathSegment?.substringAfterLast("/") ?: "IPTV Listesi.m3u"
+            try {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null, null, null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                }
+            } catch (_: Exception) {}
+            StreamManager.saveStream(
+                context = context,
+                name = displayName,
+                url = uri.toString(),
+                type = "M3U DOSYA",
+                bufferMode = "BALANCED"
+            )
+            savedStreams = StreamManager.getSavedStreams(context)
+            Toast.makeText(context, context.getString(R.string.iptv_playlist_saved), Toast.LENGTH_SHORT).show()
+            viewModel.openExternalUri(context, uri)
+        }
+    }
+
     // Check permissions on start
     LaunchedEffect(Unit) {
         val hasPerms = checkMediaPermissions(context)
@@ -241,6 +290,20 @@ fun GalleryScreen(
                     }
                 },
                 actions = {
+                    // Quick Action: IPTV / M3U Tab
+                    IconButton(
+                        onClick = {
+                            savedStreams = StreamManager.getSavedStreams(context)
+                            viewModel.setFilter(MediaTypeFilter.IPTV, context)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = stringResource(R.string.tab_iptv),
+                            tint = if (state.currentFilter == MediaTypeFilter.IPTV) AccentCyan else TextSecondary
+                        )
+                    }
+
                     // Quick Action: Open File
                     IconButton(
                         onClick = {
@@ -372,12 +435,36 @@ fun GalleryScreen(
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(
+                            enabled = !isDownloadingUpdate,
                             onClick = {
-                                UpdateChecker.openDownloadUrl(context, updateInfo!!.downloadUrl)
+                                if (isDownloadingUpdate) return@TextButton
+                                val info = updateInfo ?: return@TextButton
+                                isDownloadingUpdate = true
+                                updateDownloadProgress = 0
+                                coroutineScope.launch {
+                                    val ok = UpdateChecker.downloadAndInstallApk(
+                                        context = context,
+                                        url = info.downloadUrl,
+                                        onProgress = { pct -> updateDownloadProgress = pct }
+                                    )
+                                    isDownloadingUpdate = false
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.update_download_error),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        UpdateChecker.openDownloadUrl(context, info.downloadUrl)
+                                    }
+                                }
                             }
                         ) {
                             Text(
-                                text = stringResource(R.string.update_download),
+                                text = if (isDownloadingUpdate) {
+                                    stringResource(R.string.update_downloading, updateDownloadProgress)
+                                } else {
+                                    stringResource(R.string.update_download)
+                                },
                                 color = AccentCyan,
                                 fontWeight = FontWeight.Bold
                             )
@@ -412,6 +499,54 @@ fun GalleryScreen(
                     .padding(horizontal = 4.dp)
             ) {
                 when {
+                    state.currentFilter == MediaTypeFilter.IPTV -> {
+                        IptvTabContent(
+                            savedStreams = savedStreams,
+                            localM3uFiles = state.localM3uFiles,
+                            onAddStream = { showStreamDialog = true },
+                            onPickM3uFile = {
+                                m3uPickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onOpenSavedStream = { stream ->
+                                val lowerUrl = stream.url.lowercase()
+                                val isLocalContent = lowerUrl.startsWith("content://") || lowerUrl.startsWith("file://")
+                                val isM3uPlaylist = isLocalContent ||
+                                    lowerUrl.endsWith(".m3u") ||
+                                    stream.type.contains("M3U", ignoreCase = true)
+                                if (isLocalContent) {
+                                    viewModel.openExternalUri(context, Uri.parse(stream.url))
+                                } else if (isM3uPlaylist && !lowerUrl.endsWith(".m3u8")) {
+                                    coroutineScope.launch {
+                                        val parsed = M3uParser.parseFromUri(context, Uri.parse(stream.url))
+                                        if (parsed.isNotEmpty()) {
+                                            onItemClick(parsed, 0)
+                                        } else {
+                                            onItemClick(listOf(stream.toMediaItem()), 0)
+                                        }
+                                    }
+                                } else {
+                                    StreamManager.setBufferMode(context, stream.bufferMode)
+                                    onItemClick(listOf(stream.toMediaItem()), 0)
+                                }
+                            },
+                            onDeleteSavedStream = { stream ->
+                                StreamManager.deleteStream(context, stream.id)
+                                savedStreams = StreamManager.getSavedStreams(context)
+                                Toast.makeText(context, context.getString(R.string.stream_remove_success), Toast.LENGTH_SHORT).show()
+                            },
+                            onOpenLocalM3u = { m3uItem ->
+                                StreamManager.saveStream(
+                                    context = context,
+                                    name = m3uItem.name,
+                                    url = m3uItem.uriString,
+                                    type = "M3U DOSYA",
+                                    bufferMode = "BALANCED"
+                                )
+                                savedStreams = StreamManager.getSavedStreams(context)
+                                viewModel.openExternalUri(context, m3uItem.uri)
+                            }
+                        )
+                    }
                     !state.hasPermission -> {
                         PermissionRequiredContent(
                             onRequestPermission = {
@@ -464,13 +599,18 @@ fun GalleryScreen(
 
         if (showStreamDialog) {
             NetworkStreamDialog(
-                onDismiss = { showStreamDialog = false },
+                onDismiss = {
+                    showStreamDialog = false
+                    savedStreams = StreamManager.getSavedStreams(context)
+                },
                 onPlayStream = { streamItem ->
                     showStreamDialog = false
+                    savedStreams = StreamManager.getSavedStreams(context)
                     onItemClick(listOf(streamItem), 0)
                 },
                 onPlayPlaylist = { playlistItems ->
                     showStreamDialog = false
+                    savedStreams = StreamManager.getSavedStreams(context)
                     if (playlistItems.isNotEmpty()) {
                         onItemClick(playlistItems, 0)
                     }
@@ -687,6 +827,7 @@ private fun FilterTabBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(DarkSurface)
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -694,31 +835,269 @@ private fun FilterTabBar(
             MediaTypeFilter.ALL to stringResource(R.string.tab_all),
             MediaTypeFilter.PHOTOS to stringResource(R.string.tab_photos),
             MediaTypeFilter.VIDEOS to stringResource(R.string.tab_videos),
-            MediaTypeFilter.AUDIO to stringResource(R.string.tab_audio)
+            MediaTypeFilter.AUDIO to stringResource(R.string.tab_audio),
+            MediaTypeFilter.IPTV to stringResource(R.string.tab_iptv)
         )
 
         filters.forEach { (filter, label) ->
             val isSelected = currentFilter == filter
+            var isFocused by remember { mutableStateOf(false) }
             FilterChip(
                 selected = isSelected,
                 onClick = { onFilterSelected(filter) },
+                modifier = Modifier
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .border(
+                        width = if (isFocused) 2.dp else 0.dp,
+                        color = if (isFocused) AccentCyan else Color.Transparent,
+                        shape = RoundedCornerShape(16.dp)
+                    ),
+                leadingIcon = if (filter == MediaTypeFilter.IPTV) {
+                    {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = null,
+                            tint = if (isSelected) Color.White else AccentCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else null,
                 label = {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Normal
                         )
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = ChipSelected,
+                    selectedContainerColor = if (filter == MediaTypeFilter.IPTV) AccentCyan.copy(alpha = 0.85f) else ChipSelected,
                     selectedLabelColor = Color.White,
                     containerColor = ChipUnselected,
-                    labelColor = TextSecondary
+                    labelColor = if (filter == MediaTypeFilter.IPTV) AccentCyan else TextSecondary
                 ),
                 border = null,
                 shape = RoundedCornerShape(16.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun IptvTabContent(
+    savedStreams: List<SavedStream>,
+    localM3uFiles: List<MediaItem>,
+    onAddStream: () -> Unit,
+    onPickM3uFile: () -> Unit,
+    onOpenSavedStream: (SavedStream) -> Unit,
+    onDeleteSavedStream: (SavedStream) -> Unit,
+    onOpenLocalM3u: (MediaItem) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 10.dp),
+        contentPadding = PaddingValues(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Quick action buttons
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                var addFocused by remember { mutableStateOf(false) }
+                Button(
+                    onClick = onAddStream,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { addFocused = it.isFocused }
+                        .border(
+                            width = if (addFocused) 2.dp else 0.dp,
+                            color = if (addFocused) Color.White else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.iptv_add_stream),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                var pickFocused by remember { mutableStateOf(false) }
+                Button(
+                    onClick = onPickM3uFile,
+                    colors = ButtonDefaults.buttonColors(containerColor = DarkSurfaceElevated),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { pickFocused = it.isFocused }
+                        .border(
+                            width = if (pickFocused) 2.dp else 1.dp,
+                            color = if (pickFocused) AccentCyan else AccentCyan.copy(alpha = 0.4f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.iptv_pick_m3u),
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Section 1: Auto-discovered local M3U / M3U8 files
+        item {
+            Text(
+                text = stringResource(R.string.iptv_device_m3u_section),
+                color = AccentCyan,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
+        if (localM3uFiles.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DarkSurfaceElevated),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.iptv_no_device_m3u),
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        } else {
+            items(localM3uFiles, key = { "m3u_${it.uriString}" }) { m3uItem ->
+                var isFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isFocused) AccentCyan.copy(alpha = 0.18f) else DarkSurfaceElevated)
+                        .border(
+                            width = if (isFocused) 2.dp else 1.dp,
+                            color = if (isFocused) AccentCyan else Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .onFocusChanged { isFocused = it.isFocused }
+                        .clickable { onOpenLocalM3u(m3uItem) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlaylistPlay,
+                        contentDescription = null,
+                        tint = AccentCyan,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = m3uItem.name,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = m3uItem.path ?: m3uItem.formattedSize,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = AccentBlue,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+
+        // Section 2: Saved IPTV Streams & Playlists
+        item {
+            Text(
+                text = stringResource(R.string.iptv_saved_section),
+                color = AccentBlue,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+
+        items(savedStreams, key = { "stream_${it.id}" }) { stream ->
+            var isFocused by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isFocused) AccentBlue.copy(alpha = 0.22f) else DarkSurfaceElevated)
+                    .border(
+                        width = if (isFocused) 2.dp else 1.dp,
+                        color = if (isFocused) AccentCyan else Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .clickable { onOpenSavedStream(stream) }
+                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LiveTv,
+                    contentDescription = null,
+                    tint = AccentCyan,
+                    modifier = Modifier.size(24.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stream.name,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${stream.type} • ${stream.url}",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { onDeleteSavedStream(stream) }) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = stringResource(R.string.delete),
+                        tint = AccentRed.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
     }
 }

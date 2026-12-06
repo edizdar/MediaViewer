@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
+from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, Signal
 from PySide6.QtGui import QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QImage
 from PySide6.QtWidgets import (
     QMainWindow,
@@ -44,6 +44,9 @@ from app.localization import loc, get_localization
 class WelcomeWidget(QWidget):
     """Welcome screen shown when no file is open."""
 
+    open_file_requested = Signal()
+    open_iptv_requested = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -60,11 +63,41 @@ class WelcomeWidget(QWidget):
         self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._subtitle.setStyleSheet("font-size: 14px; margin-top: 12px;")
         layout.addWidget(self._subtitle)
+
+        btn_row = QHBoxLayout()
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        btn_row.setSpacing(12)
+
+        self._open_file_btn = QPushButton()
+        self._open_file_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_file_btn.setStyleSheet(
+            "QPushButton { background-color: #3b82f6; color: white; font-weight: bold; "
+            "padding: 10px 20px; border-radius: 8px; font-size: 13px; }"
+            "QPushButton:hover { background-color: #2563eb; }"
+        )
+        self._open_file_btn.clicked.connect(self.open_file_requested.emit)
+        btn_row.addWidget(self._open_file_btn)
+
+        self._open_iptv_btn = QPushButton()
+        self._open_iptv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_iptv_btn.setStyleSheet(
+            "QPushButton { background-color: #1e293b; color: #38bdf8; font-weight: bold; "
+            "padding: 10px 20px; border-radius: 8px; border: 1px solid #38bdf8; font-size: 13px; }"
+            "QPushButton:hover { background-color: #0f172a; }"
+        )
+        self._open_iptv_btn.clicked.connect(self.open_iptv_requested.emit)
+        btn_row.addWidget(self._open_iptv_btn)
+
+        layout.addSpacing(20)
+        layout.addLayout(btn_row)
         self.retranslate_ui()
 
     def retranslate_ui(self) -> None:
+        is_tr = get_localization().current_language == "tr"
         self._title.setText(f"📷  {APP_TITLE}")
         self._subtitle.setText(loc("welcome_subtitle"))
+        self._open_file_btn.setText("📂  Dosya Aç (Foto / Video / Ses)" if is_tr else "📂  Open File (Photo / Video / Audio)")
+        self._open_iptv_btn.setText("📺  IPTV / M3U / Ağ Akışı Aç" if is_tr else "📺  Open IPTV / M3U / Stream")
 
 
 class MainWindow(QMainWindow):
@@ -93,6 +126,8 @@ class MainWindow(QMainWindow):
         self._image_viewer = ImageViewer()
         self._video_player = VideoPlayer()
         self._welcome = WelcomeWidget()
+        self._welcome.open_file_requested.connect(self.open_file_dialog)
+        self._welcome.open_iptv_requested.connect(self.open_network_stream_dialog)
         self._adjustments_panel = AdjustmentsPanel()
         self._adjustments_panel.setVisible(False)
         self._playlist_panel = PlaylistPanel()
@@ -530,6 +565,7 @@ class MainWindow(QMainWindow):
         from app.network_stream_dialog import NetworkStreamDialog
         dialog = NetworkStreamDialog(self)
         dialog.stream_selected.connect(self.open_stream)
+        dialog.m3u_file_selected.connect(lambda p: self._load_m3u_playlist(Path(p)))
         dialog.exec()
 
     def open_stream(self, url: str, name: str = "", buffer_mode: str = "balanced") -> None:

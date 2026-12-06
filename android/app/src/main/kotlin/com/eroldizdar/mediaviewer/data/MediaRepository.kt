@@ -45,6 +45,110 @@ class MediaRepository {
         items
     }
 
+    /**
+     * Automatically scans the device (MediaStore.Files + common public folders)
+     * for local .m3u and .m3u8 IPTV/media playlist files.
+     */
+    suspend fun queryLocalM3uFiles(context: Context): List<MediaItem> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<MediaItem>()
+        val seenKeys = mutableSetOf<String>()
+
+        // 1. MediaStore.Files query (works on Android 7-15 for indexed files)
+        try {
+            val filesUri = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.MIME_TYPE,
+                MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.DATE_MODIFIED,
+                MediaStore.Files.FileColumns.DATA
+            )
+            val selection = "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
+            val selectionArgs = arrayOf("%.m3u", "%.m3u8")
+
+            context.contentResolver.query(
+                filesUri,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: continue
+                    val lower = name.lowercase()
+                    if (!lower.endsWith(".m3u") && !lower.endsWith(".m3u8")) continue
+                    val size = cursor.getLong(sizeCol)
+                    val dateMod = cursor.getLong(dateCol)
+                    val path = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    val contentUri = ContentUris.withAppendedId(filesUri, id)
+                    val dedupKey = (path ?: contentUri.toString()).lowercase()
+                    if (seenKeys.add(dedupKey)) {
+                        result.add(
+                            MediaItem(
+                                id = id,
+                                uriString = contentUri.toString(),
+                                name = name,
+                                mimeType = "application/x-mpegurl",
+                                mediaType = MediaType.VIDEO,
+                                size = size,
+                                dateModified = dateMod,
+                                path = path
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. Direct scan of common public folders (Download, Documents, Movies, MediaViewer)
+        try {
+            val roots = listOfNotNull(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS),
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES),
+                File(android.os.Environment.getExternalStorageDirectory(), "IPTV"),
+                File(android.os.Environment.getExternalStorageDirectory(), "MediaViewer")
+            )
+            for (dir in roots) {
+                if (!dir.exists() || !dir.isDirectory) continue
+                val children = dir.listFiles() ?: continue
+                for (f in children) {
+                    if (f.isFile) {
+                        val lower = f.name.lowercase()
+                        if (lower.endsWith(".m3u") || lower.endsWith(".m3u8")) {
+                            val key = f.absolutePath.lowercase()
+                            if (seenKeys.add(key)) {
+                                result.add(
+                                    MediaItem(
+                                        id = f.absolutePath.hashCode().toLong(),
+                                        uriString = Uri.fromFile(f).toString(),
+                                        name = f.name,
+                                        mimeType = "application/x-mpegurl",
+                                        mediaType = MediaType.VIDEO,
+                                        size = f.length(),
+                                        dateModified = f.lastModified() / 1000L,
+                                        path = f.absolutePath
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        result.sortByDescending { it.dateModified }
+        result
+    }
+
     private fun queryImages(context: Context): List<MediaItem> {
         val result = mutableListOf<MediaItem>()
         val projection = arrayOf(
