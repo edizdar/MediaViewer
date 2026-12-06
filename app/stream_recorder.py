@@ -49,7 +49,10 @@ class StreamRecorder(QObject):
             return False
 
         try:
-            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            from app.video_trim import get_ffmpeg_executable
+            ffmpeg_exe = get_ffmpeg_executable()
+            if not ffmpeg_exe:
+                ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         except Exception as e:
             self.recording_error.emit(f"FFmpeg bulunamadı: {e}")
             return False
@@ -79,6 +82,8 @@ class StreamRecorder(QObject):
 
         self._process = QProcess(self)
         self._process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        # Drain stdout/stderr continuously to prevent OS pipe buffer deadlocks during long recordings
+        self._process.readyReadStandardOutput.connect(lambda: self._process and self._process.readAllStandardOutput())
         self._process.finished.connect(self._on_process_finished)
         self._process.errorOccurred.connect(self._on_process_error)
 

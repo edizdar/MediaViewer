@@ -11,8 +11,8 @@ android {
     applicationId = "com.eroldizdar.mediaviewer"
     minSdk = 24
     targetSdk = 36
-    versionCode = 18
-    versionName = "1.4.0"
+    versionCode = 19
+    versionName = "1.4.1"
   }
 
   signingConfigs {

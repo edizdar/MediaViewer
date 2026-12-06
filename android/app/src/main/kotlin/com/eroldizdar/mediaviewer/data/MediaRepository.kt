@@ -293,22 +293,25 @@ class MediaRepository {
 
         // Attempt to extract metadata via MediaMetadataRetriever if video or audio
         if (mediaType == MediaType.VIDEO || mediaType == MediaType.AUDIO) {
+            val retriever = MediaMetadataRetriever()
             try {
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(context, uri)
-                    val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    if (!durStr.isNullOrEmpty()) {
-                        durationMs = durStr.toLongOrNull() ?: 0L
-                    }
-                    if (mediaType == MediaType.VIDEO) {
-                        val wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                        val hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                        width = wStr?.toIntOrNull() ?: 0
-                        height = hStr?.toIntOrNull() ?: 0
-                    }
+                retriever.setDataSource(context, uri)
+                val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                if (!durStr.isNullOrEmpty()) {
+                    durationMs = durStr.toLongOrNull() ?: 0L
                 }
-            } catch (e: Exception) {
+                if (mediaType == MediaType.VIDEO) {
+                    val wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                    val hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                    width = wStr?.toIntOrNull() ?: 0
+                    height = hStr?.toIntOrNull() ?: 0
+                }
+            } catch (_: Exception) {
                 // Ignore if retriever fails on stream
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {}
             }
         }
 

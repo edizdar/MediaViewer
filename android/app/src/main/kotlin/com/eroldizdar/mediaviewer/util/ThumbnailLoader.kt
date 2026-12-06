@@ -38,16 +38,19 @@ object ThumbnailLoader {
 
         // 2. Second priority: MediaMetadataRetriever at 1 second offset (skips black 0ms frame)
         if (bitmap == null) {
+            val retriever = MediaMetadataRetriever()
             try {
-                MediaMetadataRetriever().use { retriever ->
-                    retriever.setDataSource(context, uri)
-                    val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    val durationMs = durationStr?.toLongOrNull() ?: 0L
-                    val targetTimeUs = if (durationMs > 2000L) 1_000_000L else (durationMs * 500L).coerceAtLeast(0L)
-                    bitmap = retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
+                retriever.setDataSource(context, uri)
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val durationMs = durationStr?.toLongOrNull() ?: 0L
+                val targetTimeUs = if (durationMs > 2000L) 1_000_000L else (durationMs * 500L).coerceAtLeast(0L)
+                bitmap = retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {}
             }
         }
 

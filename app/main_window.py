@@ -18,6 +18,11 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QSizePolicy,
     QApplication,
+    QLineEdit,
+    QTextEdit,
+    QPlainTextEdit,
+    QAbstractSpinBox,
+    QComboBox,
 )
 
 from app import APP_TITLE, get_app_icon
@@ -176,6 +181,7 @@ class MainWindow(QMainWindow):
         self._settings = QSettings("MediaViewer", "MediaViewer")
         saved_mode = self._settings.value("app_mode", "advanced")
         self.set_mode(saved_mode)
+        self._retranslate_ui()
 
         # Install application-level event filter for guaranteed key routing
         QApplication.instance().installEventFilter(self)
@@ -227,7 +233,7 @@ class MainWindow(QMainWindow):
         self._top_toolbar.language_clicked.connect(self._toggle_language)
         self._top_toolbar.language_selected.connect(self._set_language)
         self._top_toolbar.mode_toggled.connect(self._toggle_mode)
-        self._top_toolbar.mode_selected.connect(self.set_mode)
+        self._top_toolbar.mode_selected.connect(self._on_mode_selected)
         self._top_toolbar.check_updates_clicked.connect(self._manual_check_for_updates)
         self._top_toolbar.about_clicked.connect(self._show_about_dialog)
 
@@ -305,6 +311,15 @@ class MainWindow(QMainWindow):
     def eventFilter(self, watched, event) -> bool:
         """Intercept key presses globally so child widgets cannot swallow them."""
         if event.type() == QEvent.Type.KeyPress:
+            # Never steal keys when a modal dialog, popup menu, or text input has focus
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                return super().eventFilter(watched, event)
+            if QApplication.activeWindow() is not self:
+                return super().eventFilter(watched, event)
+            focus_widget = QApplication.focusWidget()
+            if isinstance(focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)):
+                return super().eventFilter(watched, event)
+
             key = event.key()
             in_video = self._stack.currentIndex() == 2
             video_zoomed = in_video and self._video_player.is_zoomed
@@ -387,8 +402,6 @@ class MainWindow(QMainWindow):
                 elif text == "\\" or key in (Qt.Key.Key_Backslash, Qt.Key.Key_Backspace):
                     self._video_player.reset_speed()
                     return True
-
-        return super().eventFilter(watched, event)
 
         return super().eventFilter(watched, event)
 
@@ -528,13 +541,15 @@ class MainWindow(QMainWindow):
         self._video_player.cleanup()
 
         self._stack.setCurrentIndex(2)
+        self._bottom_toolbar.show_video_controls()
+        self._adjustments_panel.set_save_visible(False)
         display_name = name or url.split("/")[-1].split("?")[0] or "Canlı Ağ Akışı"
         self._video_player.set_stream_name(display_name)
         self._video_player.load_video(url)
         self._video_player.play()
 
         mode_str = "⚡ Düşük Gecikme" if buffer_mode == "low_latency" else "⚖️ Dengeli"
-        self._top_toolbar.set_file_info(f"📺 [{mode_str}] {display_name}", 1, 1)
+        self._top_toolbar.set_file_info(f"📺 [{mode_str}] {display_name}", 0, 1)
         self.setWindowTitle(f"MediaViewer - {display_name}")
 
     def save_current_stream_to_bookmarks(self) -> None:
@@ -741,12 +756,18 @@ class MainWindow(QMainWindow):
     def _playlist_next(self) -> None:
         path_str = self._playlist_panel.next_file()
         if path_str:
-            self._open_playlist_file(Path(path_str))
+            if path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+                self.open_stream(path_str)
+            else:
+                self._open_playlist_file(Path(path_str))
 
     def _playlist_previous(self) -> None:
         path_str = self._playlist_panel.previous_file()
         if path_str:
-            self._open_playlist_file(Path(path_str))
+            if path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+                self.open_stream(path_str)
+            else:
+                self._open_playlist_file(Path(path_str))
 
     def _open_playlist_file(self, path: Path) -> None:
         """Open a file from the playlist without modifying file_manager navigation."""
@@ -874,7 +895,7 @@ class MainWindow(QMainWindow):
             f"<p>{'Hızlı, modern ve güçlü medya görüntüleyici & düzenleyici.' if cur_lang == 'tr' else 'Fast, modern, and powerful media viewer & editor.'}</p>"
             f"<p><b>{'Geliştirici' if cur_lang == 'tr' else 'Developer'}:</b> Erol Dizdar<br>"
             f"<b>Web:</b> <a href='https://www.eroldizdar.tr' style='color: #89b4fa;'>https://www.eroldizdar.tr</a><br>"
-            f"<b>GitHub:</b> <a href='https://github.com/eroldizdar/media-viewer' style='color: #89b4fa;'>github.com/eroldizdar/media-viewer</a></p>"
+            f"<b>GitHub:</b> <a href='https://github.com/edizdar/MediaViewer' style='color: #89b4fa;'>github.com/edizdar/MediaViewer</a></p>"
             f"<hr>"
             f"<p style='color: #a6adc8; font-size: 11px;'>{'Resim, Video, Ses ve RTSP / HLS / M3U Ağ Akışları Desteği' if cur_lang == 'tr' else 'Images, Videos, Audio, and RTSP / HLS / M3U Stream Support'}</p>"
         )
@@ -1335,7 +1356,9 @@ class MainWindow(QMainWindow):
             return
 
         file_to_delete = current
-        next_path = self._file_manager.delete_current()
+        # Release any open media file handle before deleting (required on Windows)
+        if self._stack.currentIndex() == 2:
+            self._video_player.cleanup()
 
         try:
             from send2trash import send2trash
@@ -1347,6 +1370,11 @@ class MainWindow(QMainWindow):
             except OSError as e:
                 QMessageBox.warning(self, loc("error_title"), loc("delete_failed").format(e))
                 return
+        except Exception as e:
+            QMessageBox.warning(self, loc("error_title"), loc("delete_failed").format(e))
+            return
+
+        next_path = self._file_manager.delete_current()
 
         if next_path:
             self._navigate_to(next_path)
@@ -1378,15 +1406,19 @@ class MainWindow(QMainWindow):
                     return
         event.ignore()
 
+    def _on_mode_selected(self, mode: str) -> None:
+        """Handle explicit mode selection from menu and persist to settings."""
+        self.set_mode(mode)
+        if hasattr(self, "_settings"):
+            self._settings.setValue("app_mode", mode)
+        msg = loc("toast_mode_simple") if mode == "simple" else loc("toast_mode_advanced")
+        self._show_toast(msg)
+
     def _toggle_mode(self) -> None:
         """Toggle between Simple (viewing only) and Advanced (editing tools) mode."""
         current = getattr(self, "_current_mode", "advanced")
         new_mode = "simple" if current == "advanced" else "advanced"
-        self.set_mode(new_mode)
-        if hasattr(self, "_settings"):
-            self._settings.setValue("app_mode", new_mode)
-        msg = loc("toast_mode_simple") if new_mode == "simple" else loc("toast_mode_advanced")
-        self._show_toast(msg)
+        self._on_mode_selected(new_mode)
 
     def set_mode(self, mode: str) -> None:
         """Apply simple or advanced mode to toolbars and panels."""
@@ -1400,7 +1432,14 @@ class MainWindow(QMainWindow):
             self._adjustments_panel.setVisible(False)
 
     def closeEvent(self, event) -> None:
-        """Safely terminate any background FFmpeg workers on exit."""
+        """Safely terminate any background FFmpeg workers and players on exit."""
+        if hasattr(self, "_video_player") and self._video_player:
+            self._video_player.cleanup()
+        for worker_attr in ("_update_worker", "_manual_update_worker"):
+            w = getattr(self, worker_attr, None)
+            if w is not None and w.isRunning():
+                w.quit()
+                w.wait(500)
         if hasattr(self, "_trim_worker") and self._trim_worker and self._trim_worker.isRunning():
             self._trim_worker.terminate()
             self._trim_worker.wait(1000)

@@ -30,11 +30,13 @@ def perform_smart_hd_upscale(
     denoise: bool = False,
 ) -> QImage:
     """Upscale QImage using Lanczos-4 interpolation, edge sharpening, and optional denoising."""
+    if image.format() != QImage.Format.Format_ARGB32:
+        image = image.convertToFormat(QImage.Format.Format_ARGB32)
     w, h = image.width(), image.height()
     bpl = image.bytesPerLine()
     raw = image.bits()
     arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, bpl))
-    bgr = arr[:, : w * 4].reshape((h, w, 4))[:, :, :3]
+    bgr = arr[:, : w * 4].reshape((h, w, 4))[:, :, :3].copy()
 
     if denoise:
         bgr = cv2.bilateralFilter(bgr, 7, 40, 40)
@@ -201,12 +203,12 @@ class UpscaleDialog(QDialog):
         layout.addWidget(scale_title)
 
         self._btn_group = QButtonGroup(self)
-        self._radio_2x = QRadioButton(f"<b>2x HD Büyütme</b>  →  {w * 2} × {h * 2} px  (Tavsiye Edilen)")
+        self._radio_2x = QRadioButton(f"2x HD Büyütme  →  {w * 2} × {h * 2} px  (Tavsiye Edilen)")
         self._radio_2x.setChecked(True)
         self._btn_group.addButton(self._radio_2x, 2)
         layout.addWidget(self._radio_2x)
 
-        self._radio_4x = QRadioButton(f"<b>4x Ultra HD Büyütme</b>  →  {w * 4} × {h * 4} px  (Büyük Ekranlar/Baskı)")
+        self._radio_4x = QRadioButton(f"4x Ultra HD Büyütme  →  {w * 4} × {h * 4} px  (Büyük Ekranlar/Baskı)")
         self._btn_group.addButton(self._radio_4x, 4)
         layout.addWidget(self._radio_4x)
 

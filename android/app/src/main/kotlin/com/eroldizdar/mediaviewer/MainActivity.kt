@@ -120,7 +120,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LanguageManager.init(this)
-        LanguageManager.applyLocale(this, LanguageManager.getSavedLanguage(this))
         com.eroldizdar.mediaviewer.util.SettingsManager.init(this)
 
         enableEdgeToEdge(
@@ -142,11 +141,12 @@ class MainActivity : ComponentActivity() {
                         val viewerState by viewModel.viewerState.collectAsState()
 
                         Crossfade(
-                            targetState = viewerState,
+                            targetState = viewerState != null,
                             label = "screen_transition"
-                        ) { state ->
-                            if (state != null) {
-                                key(state.items.size) {
+                        ) { isViewing ->
+                            val state = viewerState
+                            if (isViewing && state != null) {
+                                key(state.items.size, state.items.firstOrNull()?.uriString) {
                                     MediaViewerScreen(
                                         items = state.items,
                                         initialIndex = state.initialIndex,
@@ -169,6 +169,9 @@ class MainActivity : ComponentActivity() {
                                     viewModel = viewModel,
                                     onItemClick = { items, index ->
                                         viewModel.openMediaItem(items, index)
+                                    },
+                                    onDeleteItem = { itemToDelete ->
+                                        deleteMediaItemWithPermission(itemToDelete)
                                     }
                                 )
                             }

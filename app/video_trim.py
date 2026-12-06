@@ -39,18 +39,19 @@ def get_ffmpeg_executable() -> Optional[str]:
         if matches and matches[0].is_file():
             return str(matches[0])
 
-    # 2. Next to running executable or script
+    # 2. Next to running executable or script (non-recursive to avoid freezing on large folders)
     base_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
     for cand in (
         base_dir / "ffmpeg.exe",
         base_dir / "ffmpeg-win-x86_64-v7.1.exe",
+        base_dir / "bin" / "ffmpeg.exe",
         base_dir / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
     ):
-        if cand.is_file():
-            return str(cand)
-    matches = list(base_dir.glob("**/ffmpeg*.exe"))
-    if matches and matches[0].is_file():
-        return str(matches[0])
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            pass
 
     # 3. imageio_ffmpeg library
     try:
@@ -778,14 +779,6 @@ class VideoTrimPanel(QWidget):
         end_sec = self._end_ms / 1000.0
         crop_box = self._current_crop_box if self._crop_area_active else None
         self.save_requested.emit(start_sec, end_sec, crop_box)
-
-    @property
-    def start_ms(self) -> int:
-        return self._start_ms
-
-    @property
-    def end_ms(self) -> int:
-        return self._end_ms
 
     @property
     def start_ms(self) -> int:

@@ -60,7 +60,7 @@ object M3uParser {
                     conn.readTimeout = 12000
                     conn.setRequestProperty(
                         "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/1.3.5"
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/${com.eroldizdar.mediaviewer.BuildConfig.VERSION_NAME}"
                     )
                     conn.instanceFollowRedirects = true
                     val code = conn.responseCode

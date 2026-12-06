@@ -188,7 +188,7 @@ class PlaylistManager:
                 title = self._titles.get(
                     f_str,
                     Path(f_str).stem
-                    if not f_str.startswith(("http://", "https://", "rtsp://", "rtmp://"))
+                    if not f_str.startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://"))
                     else f_str.split("/")[-1].split("?")[0] or "Kanal",
                 )
                 lines.append(f"#EXTINF:-1,{title}")
@@ -208,8 +208,44 @@ class PlaylistManager:
 
     def load(self, path: Path) -> bool:
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            self._name = data.get("name", Path(path).stem)
+            p_path = Path(path)
+            raw_text = p_path.read_text(encoding="utf-8", errors="ignore")
+            if p_path.suffix.lower() in (".m3u", ".m3u8") or raw_text.lstrip().startswith("#EXTM3U"):
+                self._name = p_path.stem
+                self._files = []
+                self._titles = {}
+                pending_title: Optional[str] = None
+                for raw_line in raw_text.splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    if line.startswith("#EXTINF:"):
+                        parts = line.split(",", 1)
+                        if len(parts) == 2 and parts[1].strip():
+                            pending_title = parts[1].strip()
+                    elif line.startswith("#"):
+                        continue
+                    else:
+                        if line.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+                            self._files.append(line)
+                            if pending_title:
+                                self._titles[line] = pending_title
+                        else:
+                            local_p = Path(line)
+                            if not local_p.is_absolute():
+                                local_p = (p_path.parent / local_p).resolve()
+                            if local_p.exists():
+                                self._files.append(local_p)
+                                if pending_title:
+                                    self._titles[str(local_p)] = pending_title
+                        pending_title = None
+                self._current_index = 0 if self._files else -1
+                self._save_path = p_path
+                self._modified = False
+                return True
+
+            data = json.loads(raw_text)
+            self._name = data.get("name", p_path.stem)
             raw_files = data.get("files", [])
             self._titles = data.get("titles", {})
             self._files = []
@@ -221,7 +257,7 @@ class PlaylistManager:
                     if p.exists():
                         self._files.append(p)
             self._current_index = 0 if self._files else -1
-            self._save_path = Path(path)
+            self._save_path = p_path
             self._modified = False
             return True
         except (json.JSONDecodeError, KeyError, OSError):

@@ -6,13 +6,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
@@ -44,11 +53,15 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
 import com.eroldizdar.mediaviewer.ui.components.BannerAdView
 import com.eroldizdar.mediaviewer.ui.dialogs.NetworkStreamDialog
 import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
+import com.eroldizdar.mediaviewer.ui.theme.AccentRed
+import com.eroldizdar.mediaviewer.ui.viewer.components.MediaInfoDialog
+import com.eroldizdar.mediaviewer.util.SettingsManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -115,7 +128,6 @@ import com.eroldizdar.mediaviewer.model.MediaTypeFilter
 import com.eroldizdar.mediaviewer.ui.theme.AccentAmber
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlueLight
-import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
 import com.eroldizdar.mediaviewer.ui.theme.ChipSelected
 import com.eroldizdar.mediaviewer.ui.theme.ChipUnselected
 import com.eroldizdar.mediaviewer.ui.theme.DarkBackground
@@ -130,7 +142,8 @@ import com.eroldizdar.mediaviewer.ui.viewmodel.MediaViewModel
 @Composable
 fun GalleryScreen(
     viewModel: MediaViewModel,
-    onItemClick: (items: List<MediaItem>, index: Int) -> Unit
+    onItemClick: (items: List<MediaItem>, index: Int) -> Unit,
+    onDeleteItem: (MediaItem) -> Unit = {}
 ) {
     val context = LocalContext.current
     val state by viewModel.galleryState.collectAsState()
@@ -138,9 +151,9 @@ fun GalleryScreen(
     // Permission launcher
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val allGranted = results.values.all { it }
-        viewModel.updatePermissionStatus(allGranted, context)
+    ) { _ ->
+        val hasPerms = checkMediaPermissions(context)
+        viewModel.updatePermissionStatus(hasPerms, context)
     }
 
     // SAF Document Picker launcher ("Dosya Aç")
@@ -162,9 +175,20 @@ fun GalleryScreen(
     var showStreamDialog by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<Pair<Int, MediaItem>?>(null) }
+    var deleteConfirmItem by remember { mutableStateOf<MediaItem?>(null) }
+    var infoItem by remember { mutableStateOf<MediaItem?>(null) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var showUpdateBanner by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+
+    val triggerDelete: (MediaItem) -> Unit = { item ->
+        if (SettingsManager.confirmDeleteState.value) {
+            deleteConfirmItem = item
+        } else {
+            onDeleteItem(item)
+        }
+    }
 
     // Automatic silent background update check (2.5s after launch)
     LaunchedEffect(Unit) {
@@ -423,11 +447,13 @@ fun GalleryScreen(
                         ) {
                             itemsIndexed(
                                 items = state.mediaList,
-                                key = { _, item -> item.id }
+                                key = { _, item -> item.uriString }
                             ) { index, item ->
                                 MediaThumbnailItem(
                                     item = item,
-                                    onClick = { onItemClick(state.mediaList, index) }
+                                    onClick = { onItemClick(state.mediaList, index) },
+                                    onLongClick = { contextMenuTarget = index to item },
+                                    onDeleteShortcut = { triggerDelete(item) }
                                 )
                             }
                         }
@@ -494,7 +520,7 @@ fun GalleryScreen(
                         )
                         Column {
                             Text("Media Viewer", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                            Text("v1.3.1", fontSize = 12.sp, color = AccentCyan)
+                            Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = AccentCyan)
                         }
                     }
                 },
@@ -525,6 +551,128 @@ fun GalleryScreen(
                         Text("Kapat")
                     }
                 }
+            )
+        }
+
+        // Long-press / TV Remote Context Menu Dialog for gallery items
+        contextMenuTarget?.let { (targetIndex, targetItem) ->
+            AlertDialog(
+                onDismissRequest = { contextMenuTarget = null },
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = targetItem.name,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.PlayArrow,
+                            label = stringResource(R.string.open_file),
+                            tint = AccentBlue,
+                            onClick = {
+                                contextMenuTarget = null
+                                onItemClick(state.mediaList, targetIndex)
+                            }
+                        )
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.Share,
+                            label = stringResource(R.string.share),
+                            tint = TextPrimary,
+                            onClick = {
+                                contextMenuTarget = null
+                                try {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = targetItem.mimeType
+                                        putExtra(Intent.EXTRA_STREAM, targetItem.uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.share)))
+                                } catch (_: Exception) {}
+                            }
+                        )
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.Info,
+                            label = stringResource(R.string.file_info),
+                            tint = AccentCyan,
+                            onClick = {
+                                contextMenuTarget = null
+                                infoItem = targetItem
+                            }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.Delete,
+                            label = stringResource(R.string.delete),
+                            tint = AccentRed,
+                            isDestructive = true,
+                            onClick = {
+                                contextMenuTarget = null
+                                triggerDelete(targetItem)
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { contextMenuTarget = null }) {
+                        Text(stringResource(R.string.cancel), color = TextSecondary)
+                    }
+                }
+            )
+        }
+
+        // Delete Confirmation Dialog for gallery item
+        deleteConfirmItem?.let { itemToDelete ->
+            AlertDialog(
+                onDismissRequest = { deleteConfirmItem = null },
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = stringResource(R.string.delete_dialog_title),
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.delete_dialog_msg, itemToDelete.name),
+                        color = TextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            deleteConfirmItem = null
+                            onDeleteItem(itemToDelete)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                    ) {
+                        Text(stringResource(R.string.delete))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteConfirmItem = null }) {
+                        Text(stringResource(R.string.cancel), color = TextSecondary)
+                    }
+                }
+            )
+        }
+
+        // Media Info Dialog for gallery item
+        infoItem?.let { targetItem ->
+            MediaInfoDialog(
+                item = targetItem,
+                onDismiss = { infoItem = null }
             )
         }
     }
@@ -576,17 +724,131 @@ private fun FilterTabBar(
 }
 
 @Composable
-private fun MediaThumbnailItem(
-    item: MediaItem,
+private fun GalleryActionMenuButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    isDestructive: Boolean = false,
     onClick: () -> Unit
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = when {
+        isFocused && isDestructive -> AccentRed.copy(alpha = 0.25f)
+        isFocused -> AccentCyan.copy(alpha = 0.2f)
+        isDestructive -> AccentRed.copy(alpha = 0.1f)
+        else -> DarkSurfaceElevated
+    }
+    val borderColor = when {
+        isFocused && isDestructive -> AccentRed
+        isFocused -> AccentCyan
+        else -> Color.Transparent
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            color = if (isDestructive) AccentRed else TextPrimary,
+            fontWeight = if (isFocused || isDestructive) FontWeight.Bold else FontWeight.Medium,
+            fontSize = 15.sp
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaThumbnailItem(
+    item: MediaItem,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onDeleteShortcut: () -> Unit
+) {
     val context = LocalContext.current
+    var isFocused by remember { mutableStateOf(false) }
+    var longPressConsumed by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(8.dp))
             .background(DarkSurfaceElevated)
-            .clickable(onClick = onClick)
+            .border(
+                width = if (isFocused) 3.dp else 0.dp,
+                color = if (isFocused) AccentCyan else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                val keyCode = event.nativeKeyEvent.keyCode
+                when (event.type) {
+                    KeyEventType.KeyDown -> {
+                        when (keyCode) {
+                            AndroidKeyEvent.KEYCODE_MENU, AndroidKeyEvent.KEYCODE_INFO -> {
+                                onLongClick()
+                                true
+                            }
+                            AndroidKeyEvent.KEYCODE_DEL,
+                            AndroidKeyEvent.KEYCODE_FORWARD_DEL,
+                            AndroidKeyEvent.KEYCODE_PROG_RED -> {
+                                onDeleteShortcut()
+                                true
+                            }
+                            AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                            AndroidKeyEvent.KEYCODE_ENTER,
+                            AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                if (event.nativeKeyEvent.isLongPress || event.nativeKeyEvent.repeatCount >= 1) {
+                                    if (!longPressConsumed) {
+                                        longPressConsumed = true
+                                        onLongClick()
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (longPressConsumed && (
+                                keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+                                keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+                                keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+                            )
+                        ) {
+                            longPressConsumed = false
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         when (item.mediaType) {
             MediaType.IMAGE -> {
@@ -863,7 +1125,9 @@ private fun checkMediaPermissions(context: Context): Boolean {
         val img = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
         val vid = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO)
         val aud = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
-        img == PackageManager.PERMISSION_GRANTED || vid == PackageManager.PERMISSION_GRANTED
+        img == PackageManager.PERMISSION_GRANTED ||
+            vid == PackageManager.PERMISSION_GRANTED ||
+            aud == PackageManager.PERMISSION_GRANTED
     } else {
         val ext = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         ext == PackageManager.PERMISSION_GRANTED

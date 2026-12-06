@@ -32,6 +32,7 @@ object VideoTrimmer {
 
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
+        var muxerStarted = false
 
         try {
             extractor.setDataSource(context, inputUri, null)
@@ -43,13 +44,26 @@ object VideoTrimmer {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_ROTATION)) {
+                        try {
+                            muxer.setOrientationHint(format.getInteger(MediaFormat.KEY_ROTATION))
+                        } catch (_: Exception) {}
+                    }
                     extractor.selectTrack(i)
                     val muxerTrack = muxer.addTrack(format)
                     trackMap[i] = muxerTrack
                 }
             }
 
+            if (trackMap.isEmpty()) {
+                muxer.release()
+                muxer = null
+                extractor.release()
+                return@withContext null
+            }
+
             muxer.start()
+            muxerStarted = true
 
             val startUs = startMs * 1000L
             val endUs = endMs * 1000L
@@ -75,7 +89,7 @@ object VideoTrimmer {
                 bufferInfo.flags = extractor.sampleFlags
 
                 val muxerTrack = trackMap[trackIndex]
-                if (muxerTrack != null && sampleTime >= startUs) {
+                if (muxerTrack != null) {
                     muxer.writeSampleData(muxerTrack, buffer, bufferInfo)
                 }
 
@@ -92,7 +106,11 @@ object VideoTrimmer {
         } catch (e: Exception) {
             e.printStackTrace()
             try {
-                muxer?.stop()
+                if (muxerStarted) {
+                    muxer?.stop()
+                }
+            } catch (_: Exception) {}
+            try {
                 muxer?.release()
             } catch (_: Exception) {}
             try {

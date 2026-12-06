@@ -1,9 +1,9 @@
 {
-  "version": "1.4.0",
-  "tag_name": "v1.4.0",
-  "release_name": "Media Viewer v1.4.0",
-  "changelog": "• Windows portable sürüme tek tıkla yerinde otomatik güncelleme (self-update) eklendi: yeni MediaViewer.exe arka planda indirilir, eski dosyanın üzerine otomatik yazılır ve uygulama yeniden başlatılır\n• Manuel güncelleme kontrolünde zaten güncel sürümdeyken gereksiz pencere açılması düzeltildi\n• Video oynatılırken fare hareketsiz kaldığında alttaki oynatma çubuğu otomatik gizlenir",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.0/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.0/MediaViewer_v1.4.0.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.0"
+  "version": "1.4.1",
+  "tag_name": "v1.4.1",
+  "release_name": "Media Viewer v1.4.1",
+  "changelog": "• Android TV Box kumanda (D-pad) odak navigasyonu düzeltildi: Yukarı tuşu ile üst bardaki Sil / Paylaş / Geri / Menü butonlarına doğrudan geçiş ve görünür odak çerçevesi eklendi\n• Android galeri listeleme ekranına uzun basma (dokunmatik / TV kumandası OK basılı tutma veya Menü tuşu) ile Aç / Paylaş / Dosya Bilgileri / Sil menüsü eklendi\n• Android 7–9 (API 24–28) MediaMetadataRetriever çökmesi, duplicate grid/pager key ve video kırpma yönlendirme hataları giderildi\n• Windows: Akış yer imi NameError çökmesi, açık video silme kilidi, diyaloglarda kısayol çakışması, dil seçici ve M3U oynatma listesi açma hataları düzeltildi",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.1/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.1/MediaViewer_v1.4.1.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.1"
 }

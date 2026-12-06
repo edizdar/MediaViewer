@@ -3,7 +3,8 @@
 [![GitHub Release](https://img.shields.io/github/v/release/edizdar/MediaViewer?color=3b82f6&logo=github)](https://github.com/edizdar/MediaViewer/releases/latest)
 [![Platform - Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?logo=windows)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
 [![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
-[![License](https://img.shields.io/badge/License-Free%20%2F%20Open%20Source-green)](#license)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-v1.4.1-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.4.1)
 [![Website](https://img.shields.io/badge/Official%20Website-eroldizdar.tr-blue)](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 **Media Viewer**, hem Windows masaüstü hem de Android için geliştirilmiş; fotoğraflarınızı incelerken aynı zamanda videolarınızı ve ses dosyalarınızı tek bir çatı altında oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.
@@ -22,8 +23,9 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 
 ## ✨ Özellikler / Key Features
 
-### 🇹🇷 Türkçe
+### Türkçe (TR)
 - 🖼️ **Fotoğraf ve Video Bir Arada:** JPG, PNG, GIF, WebP, SVG, BMP ve MP4, MOV, AVI, WebM, MKV formatları tek pencerede.
+- 📺 **Android TV Box & Kumanda (D-pad) Desteği:** TV kumandasıyla galeri ve görüntüleyici arasında tam odak gezinmesi, uzun basma (OK basılı tutma / Menü tuşu) ile hızlı silme ve dosya işlemleri menüsü.
 - 📺 **Canlı Ağ Akışları & IPTV (`Ctrl + U`):** RTSP IP güvenlik kameraları, HLS (.m3u8) canlı yayınları ve M3U listelerini açma. 'Birlikte Aç' ile M3U açıldığında tüm kanallar listelenir.
 - 🔴 **Canlı Yayını Kaydetme (`Ctrl + R`):** RTSP ve IPTV yayınlarını doğrudan sıfır kayıpla MP4, TS veya MKV video dosyası olarak bilgisayara kaydetme.
 - 🎨 **Çalışma Modları:** Basit Mod (yalnızca medya izleme, sade arayüz) veya Gelişmiş Mod (tüm düzenleme araçları aktif).
@@ -37,8 +39,9 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 - 📋 **Özel Oynatma Listeleri (`Ctrl + L`):** Medyaları sıraya dizin, standart `.m3u8` veya `.mvpl` olarak kaydedin ve açın.
 - ⚡ **Taşınabilir (Portable):** Kurulum yok, tek dosya `.exe`. USB'de veya masaüstünde hemen çalışır.
 
-### 🇬🇧 English
+### English (EN)
 - 🖼️ **All-In-One Hub:** Supports JPG, PNG, GIF, WebP, SVG, BMP, and MP4, MOV, AVI, WebM, MKV under one roof.
+- 📺 **Android TV Box & Remote (D-pad) Support:** Full remote focus navigation across gallery and viewer toolbars, plus long-press (OK hold / Menu key) quick delete and file actions menu.
 - 📺 **Live Network Streams & IPTV (`Ctrl + U`):** Play RTSP IP cameras, HLS (.m3u8), and M3U playlists with Low-Latency and Balanced buffer modes.
 - 🔴 **Live Stream Recording (`Ctrl + R`):** Capture and record live RTSP and M3U streams directly into lossless MP4, TS, or MKV videos.
 - 🎨 **Operating Modes:** Switch between Simple Mode (minimalist viewing) and Advanced Mode (full editing toolkit).
@@ -85,6 +88,14 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 - **Mimari / Architecture:** x64
 - **Boyut / File Size:** ~53 MB
 - **Teknoloji / Tech Stack:** Python 3, PySide6 (Qt 6), FFmpeg / Windows Media Foundation
+
+---
+
+## 📄 Lisans / License
+
+Bu proje **MIT Lisansı** altında lisanslanmıştır. Detaylar için [LICENSE](LICENSE) dosyasına bakınız.
+
+This project is licensed under the **MIT License**. See [LICENSE](LICENSE) for details.
 
 ---
 

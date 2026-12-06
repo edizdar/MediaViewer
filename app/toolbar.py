@@ -145,22 +145,22 @@ class TopToolbar(QWidget):
         is_tr = current_lang == "tr"
 
         # 1. File & Stream Operations
-        open_act = menu.addAction("📂  " + ("Dosya Aç... (Ctrl+O)" if is_tr else "Open File... (Ctrl+O)"))
+        open_act = menu.addAction("📂  " + ("Dosya Aç..." if is_tr else "Open File..."))
         open_act.setShortcut("Ctrl+O")
         open_act.triggered.connect(self.open_file_clicked.emit)
 
-        stream_act = menu.addAction("📺  " + ("Ağ Akışı Aç (RTSP / HLS / M3U)... (Ctrl+U)" if is_tr else "Open Network Stream (RTSP / HLS / M3U)... (Ctrl+U)"))
+        stream_act = menu.addAction("📺  " + ("Ağ Akışı Aç (RTSP / HLS / M3U)..." if is_tr else "Open Network Stream (RTSP / HLS / M3U)..."))
         stream_act.setShortcut("Ctrl+U")
         stream_act.triggered.connect(self.open_stream_clicked.emit)
 
-        record_act = menu.addAction("🔴  " + ("Canlı Yayını Kaydet / Durdur (Ctrl+R)" if is_tr else "Record / Stop Live Stream (Ctrl+R)"))
+        record_act = menu.addAction("🔴  " + ("Canlı Yayını Kaydet / Durdur" if is_tr else "Record / Stop Live Stream"))
         record_act.setShortcut("Ctrl+R")
         record_act.triggered.connect(self.record_stream_clicked.emit)
 
         bookmark_act = menu.addAction("⭐  " + ("Bu Akışı Kayıtlılara Ekle..." if is_tr else "Add Stream to Saved List..."))
         bookmark_act.triggered.connect(self.save_bookmark_clicked.emit)
 
-        playlist_act = menu.addAction("📋  " + ("Oynatma Listesi / Şerit (Ctrl+L)" if is_tr else "Playlist / Filmstrip (Ctrl+L)"))
+        playlist_act = menu.addAction("📋  " + ("Oynatma Listesi / Şerit" if is_tr else "Playlist / Filmstrip"))
         playlist_act.setShortcut("Ctrl+L")
         playlist_act.triggered.connect(self.playlist_toggled.emit)
 
@@ -171,13 +171,13 @@ class TopToolbar(QWidget):
         mode_group = QActionGroup(self)
         mode_group.setExclusive(True)
 
-        simple_act = mode_menu.addAction("👁️ " + loc("mode_btn_simple"))
+        simple_act = mode_menu.addAction(loc("mode_btn_simple"))
         simple_act.setCheckable(True)
         simple_act.setChecked(self._mode == "simple")
         simple_act.triggered.connect(lambda: self.mode_selected.emit("simple"))
         mode_group.addAction(simple_act)
 
-        edit_act = mode_menu.addAction("🛠️ " + loc("mode_btn_edit"))
+        edit_act = mode_menu.addAction(loc("mode_btn_edit"))
         edit_act.setCheckable(True)
         edit_act.setChecked(self._mode == "advanced")
         edit_act.triggered.connect(lambda: self.mode_selected.emit("advanced"))
@@ -194,15 +194,15 @@ class TopToolbar(QWidget):
         auto_act.triggered.connect(lambda: self.language_selected.emit("auto"))
         lang_group.addAction(auto_act)
 
-        tr_act = lang_menu.addAction("🇹🇷 Türkçe")
+        tr_act = lang_menu.addAction("TR — Türkçe")
         tr_act.setCheckable(True)
-        tr_act.setChecked(lang_mode == "manual" and current_lang == "tr")
+        tr_act.setChecked(lang_mode == "tr")
         tr_act.triggered.connect(lambda: self.language_selected.emit("tr"))
         lang_group.addAction(tr_act)
 
-        en_act = lang_menu.addAction("🇬🇧 English")
+        en_act = lang_menu.addAction("EN — English")
         en_act.setCheckable(True)
-        en_act.setChecked(lang_mode == "manual" and current_lang == "en")
+        en_act.setChecked(lang_mode == "en")
         en_act.triggered.connect(lambda: self.language_selected.emit("en"))
         lang_group.addAction(en_act)
 

@@ -1176,14 +1176,15 @@ class VideoPlayer(QWidget):
             self._stream_recorder.stop_recording()
 
         path_str = str(path).strip()
-        is_stream = path_str.startswith(("http://", "https://", "rtsp://", "rtmp://"))
+        is_stream = path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://"))
 
         self._is_network_stream = is_stream
         self._stream_raw_url = path_str if is_stream else ""
 
         if is_stream:
-            self._current_path = Path(path_str.split("?")[0])
-            self._display_file_name = display_name or self._stream_display_name or self._current_path.name
+            self._current_path = None
+            fallback_name = path_str.split("?")[0].rstrip("/").split("/")[-1] or "Canlı Akış"
+            self._display_file_name = display_name or self._stream_display_name or fallback_name
             url = QUrl(path_str)
             self._record_btn.setVisible(True)
             self._record_btn.setText("🔴 Yayını Kaydet")
@@ -1258,6 +1259,8 @@ class VideoPlayer(QWidget):
         self._player.stop()
         self._player.setSource(QUrl())
         self._current_path = None
+        if hasattr(self, "_current_frame"):
+            self._current_frame = None
         self._is_previewing_trim = False
         self._video_view.cancel_crop()
         if self._trim_panel.isVisible():

@@ -8,11 +8,13 @@ import com.eroldizdar.mediaviewer.data.DeleteRequestResult
 import com.eroldizdar.mediaviewer.data.MediaRepository
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaTypeFilter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class GalleryUiState(
     val mediaList: List<MediaItem> = emptyList(),
@@ -68,38 +70,41 @@ class MediaViewModel(
 
     fun openExternalUri(context: Context, uri: Uri, onLoaded: () -> Unit = {}) {
         viewModelScope.launch {
-            val pathOrUri = uri.toString().lowercase()
-            val mime = context.contentResolver.getType(uri)?.lowercase() ?: ""
-            var isM3u = pathOrUri.endsWith(".m3u") || pathOrUri.endsWith(".m3u8") ||
-                    mime.contains("mpegurl") || mime.contains("m3u")
+            val isM3u = withContext(Dispatchers.IO) {
+                val pathOrUri = uri.toString().lowercase()
+                val mime = context.contentResolver.getType(uri)?.lowercase() ?: ""
+                var detected = pathOrUri.endsWith(".m3u") || pathOrUri.endsWith(".m3u8") ||
+                        mime.contains("mpegurl") || mime.contains("m3u")
 
-            if (!isM3u) {
-                try {
-                    context.contentResolver.query(
-                        uri,
-                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                        null, null, null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val name = cursor.getString(0)?.lowercase() ?: ""
-                            if (name.endsWith(".m3u") || name.endsWith(".m3u8")) {
-                                isM3u = true
+                if (!detected) {
+                    try {
+                        context.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val name = cursor.getString(0)?.lowercase() ?: ""
+                                if (name.endsWith(".m3u") || name.endsWith(".m3u8")) {
+                                    detected = true
+                                }
                             }
                         }
-                    }
-                } catch (_: Exception) {}
-            }
+                    } catch (_: Exception) {}
+                }
 
-            // Also check file content header for #EXTM3U or #EXTINF if still not recognized
-            if (!isM3u) {
-                try {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val firstLine = java.io.BufferedReader(java.io.InputStreamReader(stream)).readLine()?.trim() ?: ""
-                        if (firstLine.startsWith("#EXTM3U", ignoreCase = true) || firstLine.startsWith("#EXTINF", ignoreCase = true)) {
-                            isM3u = true
+                // Also check file content header for #EXTM3U or #EXTINF if still not recognized
+                if (!detected) {
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val firstLine = java.io.BufferedReader(java.io.InputStreamReader(stream)).readLine()?.trim() ?: ""
+                            if (firstLine.startsWith("#EXTM3U", ignoreCase = true) || firstLine.startsWith("#EXTINF", ignoreCase = true)) {
+                                detected = true
+                            }
                         }
-                    }
-                } catch (_: Exception) {}
+                    } catch (_: Exception) {}
+                }
+                detected
             }
 
             if (isM3u) {
@@ -140,8 +145,8 @@ class MediaViewModel(
 
     fun onItemDeleted(context: Context, item: MediaItem) {
         _viewerState.value?.let { cur ->
-            val deletedIndex = cur.items.indexOfFirst { it.id == item.id || it.uriString == item.uriString }
-            val newItems = cur.items.filterNot { it.id == item.id || it.uriString == item.uriString }
+            val deletedIndex = cur.items.indexOfFirst { it.uriString == item.uriString }
+            val newItems = cur.items.filterNot { it.uriString == item.uriString }
             if (newItems.isEmpty()) {
                 _viewerState.value = null
             } else {

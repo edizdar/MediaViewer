@@ -10,9 +10,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +53,7 @@ import androidx.compose.material3.HorizontalDivider
 import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import com.eroldizdar.mediaviewer.data.StreamManager
@@ -106,6 +108,7 @@ import com.eroldizdar.mediaviewer.ui.viewer.components.VideoTrimSheet
 import com.eroldizdar.mediaviewer.util.AppMode
 import com.eroldizdar.mediaviewer.util.ImageEditor
 import com.eroldizdar.mediaviewer.util.SettingsManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -117,7 +120,9 @@ fun MediaViewerScreen(
     onModified: () -> Unit = {}
 ) {
     if (items.isEmpty()) {
-        onBack()
+        LaunchedEffect(Unit) {
+            onBack()
+        }
         return
     }
 
@@ -163,8 +168,37 @@ fun MediaViewerScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
+    val deleteButtonFocusRequester = remember { FocusRequester() }
+    val bookmarkButtonFocusRequester = remember { FocusRequester() }
+    var isRootFocused by remember { mutableStateOf(false) }
+    var pendingFocusTopBar by remember { mutableStateOf(false) }
+
+    val isCurrentStream = currentItem.uriString.startsWith("http://") ||
+        currentItem.uriString.startsWith("https://") ||
+        currentItem.uriString.startsWith("rtsp://")
+
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        try {
+            focusRequester.requestFocus()
+        } catch (_: Exception) {}
+    }
+
+    LaunchedEffect(controlsVisible, pendingFocusTopBar) {
+        if (controlsVisible && pendingFocusTopBar) {
+            pendingFocusTopBar = false
+            delay(100)
+            try {
+                if (isCurrentStream) {
+                    bookmarkButtonFocusRequester.requestFocus()
+                } else {
+                    deleteButtonFocusRequester.requestFocus()
+                }
+            } catch (_: Exception) {}
+        } else if (!controlsVisible) {
+            try {
+                focusRequester.requestFocus()
+            } catch (_: Exception) {}
+        }
     }
 
     Box(
@@ -172,10 +206,40 @@ fun MediaViewerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(focusRequester)
+            .onFocusChanged { isRootFocused = it.isFocused }
             .focusable()
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
-                    when (event.nativeKeyEvent.keyCode) {
+                    val keyCode = event.nativeKeyEvent.keyCode
+
+                    // Global remote shortcuts (work whether root or toolbar is focused)
+                    when (keyCode) {
+                        AndroidKeyEvent.KEYCODE_DEL,
+                        AndroidKeyEvent.KEYCODE_FORWARD_DEL,
+                        AndroidKeyEvent.KEYCODE_PROG_RED -> {
+                            if (!isCurrentStream) {
+                                if (SettingsManager.confirmDeleteState.value) {
+                                    showDeleteDialog = true
+                                } else {
+                                    onDelete(currentItem)
+                                }
+                                return@onKeyEvent true
+                            }
+                        }
+                        AndroidKeyEvent.KEYCODE_MENU -> {
+                            controlsVisible = true
+                            showViewerTopMenu = true
+                            return@onKeyEvent true
+                        }
+                    }
+
+                    // Only intercept D-pad navigation when the viewer root itself holds focus.
+                    // When a toolbar button or child control has focus, let Compose handle D-pad focus traversal.
+                    if (!isRootFocused) {
+                        return@onKeyEvent false
+                    }
+
+                    when (keyCode) {
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                             controlsVisible = !controlsVisible
                             true
@@ -197,7 +261,18 @@ fun MediaViewerScreen(
                             } else false
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                            controlsVisible = true
+                            if (!controlsVisible) {
+                                controlsVisible = true
+                                pendingFocusTopBar = true
+                            } else {
+                                try {
+                                    if (isCurrentStream) {
+                                        bookmarkButtonFocusRequester.requestFocus()
+                                    } else {
+                                        deleteButtonFocusRequester.requestFocus()
+                                    }
+                                } catch (_: Exception) {}
+                            }
                             true
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -216,7 +291,7 @@ fun MediaViewerScreen(
             state = pagerState,
             userScrollEnabled = !isCurrentZoomed,
             beyondViewportPageCount = 1,
-            key = { page -> if (page in items.indices) items[page].uriString else page },
+            key = { page -> "${page}_${items.getOrNull(page)?.uriString ?: page}" },
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val item = items[page]
@@ -334,7 +409,16 @@ fun MediaViewerScreen(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    val returnFocusToRoot: () -> Unit = {
+                        try {
+                            focusRequester.requestFocus()
+                        } catch (_: Exception) {}
+                    }
+
+                    ViewerFocusableIconButton(
+                        onClick = onBack,
+                        onDpadDown = returnFocusToRoot
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Geri",
@@ -372,16 +456,14 @@ fun MediaViewerScreen(
                         )
                     }
 
-                    val isStream = currentItem.uriString.startsWith("http://") || 
-                        currentItem.uriString.startsWith("https://") || 
-                        currentItem.uriString.startsWith("rtsp://")
+                    val isStream = isCurrentStream
 
                     var isStreamSaved by remember(currentItem.uriString) {
                         mutableStateOf(StreamManager.getSavedStreams(context).any { it.url == currentItem.uriString })
                     }
 
                     // Quick Action: Share
-                    IconButton(
+                    ViewerFocusableIconButton(
                         onClick = {
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 if (isStream) {
@@ -393,8 +475,13 @@ fun MediaViewerScreen(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "Paylaş"))
-                        }
+                            try {
+                                context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.share)))
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Paylaşım uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDpadDown = returnFocusToRoot
                     ) {
                         Icon(
                             imageVector = Icons.Default.Share,
@@ -405,7 +492,7 @@ fun MediaViewerScreen(
 
                     if (isStream) {
                         // Quick Action: Bookmark Stream
-                        IconButton(
+                        ViewerFocusableIconButton(
                             onClick = {
                                 if (isStreamSaved) {
                                     val found = StreamManager.getSavedStreams(context).firstOrNull { it.url == currentItem.uriString }
@@ -425,7 +512,9 @@ fun MediaViewerScreen(
                                     isStreamSaved = true
                                     Toast.makeText(context, context.getString(R.string.stream_saved_success), Toast.LENGTH_SHORT).show()
                                 }
-                            }
+                            },
+                            onDpadDown = returnFocusToRoot,
+                            modifier = Modifier.focusRequester(bookmarkButtonFocusRequester)
                         ) {
                             Icon(
                                 imageVector = if (isStreamSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
@@ -435,14 +524,17 @@ fun MediaViewerScreen(
                         }
                     } else {
                         // Quick Action: Delete
-                        IconButton(
+                        ViewerFocusableIconButton(
                             onClick = {
                                 if (SettingsManager.confirmDeleteState.value) {
                                     showDeleteDialog = true
                                 } else {
                                     onDelete(currentItem)
                                 }
-                            }
+                            },
+                            onDpadDown = returnFocusToRoot,
+                            isDestructive = true,
+                            modifier = Modifier.focusRequester(deleteButtonFocusRequester)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -454,7 +546,10 @@ fun MediaViewerScreen(
 
                     // Clean Top-Right Overflow Menu (⋮)
                     Box {
-                        IconButton(onClick = { showViewerTopMenu = true }) {
+                        ViewerFocusableIconButton(
+                            onClick = { showViewerTopMenu = true },
+                            onDpadDown = returnFocusToRoot
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = "Diğer",
@@ -470,7 +565,7 @@ fun MediaViewerScreen(
                                 text = { Text(if (showPlaylistFilmstrip) "Oynatma Şeridini Gizle" else "Oynatma Şeridini Göster") },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Default.QueueMusic,
+                                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                         contentDescription = null,
                                         tint = if (showPlaylistFilmstrip) AccentCyan else TextSecondary,
                                         modifier = Modifier.size(20.dp)
@@ -711,4 +806,41 @@ fun MediaViewerScreen(
             )
         }
     }
+}
+
+@Composable
+private fun ViewerFocusableIconButton(
+    onClick: () -> Unit,
+    onDpadDown: () -> Unit,
+    modifier: Modifier = Modifier,
+    isDestructive: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val borderColor = if (isDestructive) AccentRed else AccentCyan
+    val bgColor = if (isDestructive) AccentRed.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.2f)
+
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (isFocused) bgColor else Color.Transparent)
+            .border(
+                width = if (isFocused) 2.dp else 0.dp,
+                color = if (isFocused) borderColor else Color.Transparent,
+                shape = CircleShape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN
+                ) {
+                    onDpadDown()
+                    true
+                } else {
+                    false
+                }
+            },
+        content = content
+    )
 }

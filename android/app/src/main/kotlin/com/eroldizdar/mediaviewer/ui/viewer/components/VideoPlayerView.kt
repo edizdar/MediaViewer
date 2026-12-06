@@ -140,7 +140,7 @@ fun VideoPlayerView(
             .build()
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/1.3.5")
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/${com.eroldizdar.mediaviewer.BuildConfig.VERSION_NAME}")
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
@@ -161,7 +161,7 @@ fun VideoPlayerView(
     var duration by remember { mutableLongStateOf(0L) }
     var isBuffering by remember { mutableStateOf(true) }
     var playerErrorMessage by remember { mutableStateOf<String?>(null) }
-    var isLiveStream by remember { mutableStateOf(isRtsp || item.uriString.contains(".m3u8", ignoreCase = true)) }
+    var isLiveStream by remember(item.uriString) { mutableStateOf(isRtsp || item.uriString.contains(".m3u8", ignoreCase = true)) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
