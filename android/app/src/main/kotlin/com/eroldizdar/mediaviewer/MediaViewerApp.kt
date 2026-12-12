@@ -14,9 +14,11 @@ import com.google.android.gms.ads.MobileAds
 class MediaViewerApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
-        try {
-            MobileAds.initialize(this) {}
-        } catch (_: Exception) {}
+        Thread {
+            try {
+                MobileAds.initialize(this) {}
+            } catch (_: Exception) {}
+        }.start()
     }
 
     override fun newImageLoader(): ImageLoader {

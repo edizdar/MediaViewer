@@ -92,6 +92,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -162,11 +165,24 @@ fun VideoPlayerView(
         val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
-        ExoPlayer.Builder(context)
+        // Prefer FFmpeg software audio decoder (AC3 / E-AC3 / DTS / TrueHD etc.) and fall back between decoders.
+        // Many TV boxes/phones have no hardware decoder for these codecs, which results in silent video.
+        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .build().apply {
                 repeatMode = Player.REPEAT_MODE_OFF
+                volume = 1f
             }
     }
 
@@ -234,31 +250,43 @@ fun VideoPlayerView(
         }
     }
 
-    // Load media item into player
-    LaunchedEffect(item.uriString) {
-        val uri = item.uri
-        if (isRtsp) {
-            // Force TCP transport for RTSP to prevent packet loss over lossy Wi-Fi/mobile networks
-            val rtspSource = RtspMediaSource.Factory()
-                .setForceUseRtpTcp(true)
-                .createMediaSource(ExoMediaItem.fromUri(uri))
-            exoPlayer.setMediaSource(rtspSource)
-        } else {
-            val mediaItem = ExoMediaItem.fromUri(uri)
-            exoPlayer.setMediaItem(mediaItem)
-        }
-        exoPlayer.prepare()
-        if (isCurrentPage) {
-            exoPlayer.playWhenReady = true
-        }
-    }
-
-    // Play/Pause depending on whether this page is current
-    LaunchedEffect(isCurrentPage) {
+    // Load media item into player only when this page becomes active (prevents 3 simultaneous decoders/streams)
+    var preparedUri by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(item.uriString, isCurrentPage) {
         if (!isCurrentPage) {
             exoPlayer.pause()
-        } else {
-            exoPlayer.play()
+            return@LaunchedEffect
+        }
+        if (preparedUri != item.uriString) {
+            val uri = item.uri
+            if (isRtsp) {
+                // Force TCP transport for RTSP to prevent packet loss over lossy Wi-Fi/mobile networks
+                val rtspSource = RtspMediaSource.Factory()
+                    .setForceUseRtpTcp(true)
+                    .createMediaSource(ExoMediaItem.fromUri(uri))
+                exoPlayer.setMediaSource(rtspSource)
+            } else {
+                val mediaItem = ExoMediaItem.fromUri(uri)
+                exoPlayer.setMediaItem(mediaItem)
+            }
+            exoPlayer.prepare()
+            preparedUri = item.uriString
+        }
+        exoPlayer.volume = 1f
+        exoPlayer.playWhenReady = true
+        exoPlayer.play()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

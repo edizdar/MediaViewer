@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
-import imageio_ffmpeg
 
 
 class StreamRecorder(QObject):
@@ -52,6 +51,7 @@ class StreamRecorder(QObject):
             from app.video_trim import get_ffmpeg_executable
             ffmpeg_exe = get_ffmpeg_executable()
             if not ffmpeg_exe:
+                import imageio_ffmpeg
                 ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         except Exception as e:
             self.recording_error.emit(f"FFmpeg bulunamadı: {e}")

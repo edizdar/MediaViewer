@@ -73,8 +73,12 @@ class MediaViewModel(
                 _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
             } else {
                 val items = repository.queryAllMedia(context, currentFilter)
-                val m3uFiles = repository.queryLocalM3uFiles(context)
-                _galleryState.update { it.copy(mediaList = items, localM3uFiles = m3uFiles, isLoading = false) }
+                _galleryState.update { it.copy(mediaList = items, isLoading = false) }
+                // Scan M3U files in background without delaying initial gallery display
+                viewModelScope.launch {
+                    val m3uFiles = repository.queryLocalM3uFiles(context)
+                    _galleryState.update { it.copy(localM3uFiles = m3uFiles) }
+                }
             }
         }
     }

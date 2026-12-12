@@ -24,7 +24,7 @@ if sys.platform == "win32":
         pass
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 
 from app import APP_TITLE, get_app_icon
 from app.main_window import MainWindow
@@ -52,11 +52,11 @@ def main() -> None:
     window = MainWindow()
     window.show()
 
-    # Open file from command line argument
+    # Open file from command line argument after first window paint
     if len(sys.argv) > 1:
         file_path = Path(sys.argv[1])
         if file_path.is_file():
-            window.open_file(file_path)
+            QTimer.singleShot(0, lambda p=file_path: window.open_file(p))
 
     sys.exit(app.exec())
 

@@ -11,8 +11,8 @@ android {
     applicationId = "com.eroldizdar.mediaviewer"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "1.4.3"
+    versionCode = 22
+    versionName = "1.4.4"
   }
 
   signingConfigs {
@@ -112,6 +112,8 @@ dependencies {
   implementation(libs.media3.exoplayer.dash)
   implementation(libs.media3.ui)
   implementation(libs.media3.session)
+  // FFmpeg software audio decoder (AC3, E-AC3, DTS, TrueHD, MP2, etc.) for devices lacking hardware audio decoders
+  implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
 
   // Coil (Async image/video/gif loading for Jetpack Compose)
   implementation(libs.coil.compose)

@@ -6,7 +6,7 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, Signal, QUrl, Slot, QSizeF, QPoint, QEvent, QTimer, QRectF
 from PySide6.QtGui import QMouseEvent, QWheelEvent, QPainter, QColor, QDesktopServices, QImage, QCursor
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoFrame
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoFrame, QMediaDevices
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QWidget,
@@ -513,8 +513,11 @@ class VideoPlayer(QWidget):
         self._luminance_analyzed: bool = False
 
         # ── Media components ──
+        self._media_devices = QMediaDevices(self)
+        self._media_devices.audioOutputsChanged.connect(self._on_audio_devices_changed)
+        self._user_selected_audio_device_id: Optional[bytes] = None
         self._player = QMediaPlayer(self)
-        self._audio_output = QAudioOutput(self)
+        self._audio_output = QAudioOutput(QMediaDevices.defaultAudioOutput(), self)
         self._player.setAudioOutput(self._audio_output)
         self._audio_output.setVolume(0.7)
         self._audio_attached: bool = True
@@ -740,9 +743,29 @@ class VideoPlayer(QWidget):
         self._video_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._video_view.customContextMenuRequested.connect(self._show_video_context_menu)
 
+    def _sync_audio_device(self) -> None:
+        """Keep QAudioOutput synced with Windows default audio output unless user picked one."""
+        outputs = QMediaDevices.audioOutputs()
+        if self._user_selected_audio_device_id is not None:
+            for dev in outputs:
+                if bytes(dev.id()) == self._user_selected_audio_device_id:
+                    if bytes(self._audio_output.device().id()) != self._user_selected_audio_device_id:
+                        self._audio_output.setDevice(dev)
+                    return
+            # Previously selected device disconnected; fall back to system default
+            self._user_selected_audio_device_id = None
+
+        default_dev = QMediaDevices.defaultAudioOutput()
+        if not default_dev.isNull() and bytes(self._audio_output.device().id()) != bytes(default_dev.id()):
+            self._audio_output.setDevice(default_dev)
+
+    def _on_audio_devices_changed(self) -> None:
+        self._sync_audio_device()
+
     def _attach_audio(self) -> None:
-        """Ensure audio output is attached and enabled."""
-        if not self._audio_attached:
+        """Ensure audio output is attached and synced with an active audio device."""
+        self._sync_audio_device()
+        if not self._audio_attached or self._player.audioOutput() is None:
             self._audio_attached = True
             self._player.setAudioOutput(self._audio_output)
 
@@ -752,9 +775,11 @@ class VideoPlayer(QWidget):
 
     def _on_first_video_frame(self, frame: QVideoFrame) -> None:
         if frame.isValid() and frame.size().width() > 0:
+            was_first = not self._has_video_frame
             self._current_frame = frame
             self._has_video_frame = True
-            self._attach_audio()
+            if was_first:
+                self._attach_audio()
             self._analyze_video_luminance(frame)
 
     def capture_frame(self) -> Optional[QImage]:
@@ -866,7 +891,20 @@ class VideoPlayer(QWidget):
 
         menu.addSeparator()
 
-        menu.addSeparator()
+        # Audio output device selector (helpful when multiple outputs exist: Speakers / HDMI TV / Headset)
+        audio_dev_menu = menu.addMenu("🔊 Ses Çıkış Cihazı")
+        auto_dev_act = audio_dev_menu.addAction("Otomatik (Sistem Varsayılanı)")
+        auto_dev_act.setCheckable(True)
+        auto_dev_act.setChecked(self._user_selected_audio_device_id is None)
+        auto_dev_act.triggered.connect(lambda: self._select_audio_device(None))
+        audio_dev_menu.addSeparator()
+        cur_dev_id = bytes(self._audio_output.device().id()) if not self._audio_output.device().isNull() else b""
+        for dev in QMediaDevices.audioOutputs():
+            dev_id = bytes(dev.id())
+            act = audio_dev_menu.addAction(dev.description())
+            act.setCheckable(True)
+            act.setChecked(self._user_selected_audio_device_id == dev_id or (self._user_selected_audio_device_id is None and cur_dev_id == dev_id))
+            act.triggered.connect(lambda checked=False, d=dev: self._select_audio_device(d))
 
         speed_menu = menu.addMenu(f"Oynatma Hızı ({self._format_speed(self._playback_rate)})")
         for s in self.SPEED_PRESETS:
@@ -1207,13 +1245,15 @@ class VideoPlayer(QWidget):
         self._show_controls(restart_timer=False)
 
         self._player.stop()
+        self._sync_audio_device()
         self._player.setAudioOutput(self._audio_output)
         self._audio_attached = True
 
         self._player.setSource(url)
         self._play_btn.setText("▶")
         self._time_label.setText("00:00 / 00:00")
-        self.set_playback_rate(1.0)
+        if abs(self._playback_rate - 1.0) > 0.01:
+            self.set_playback_rate(1.0)
         self._video_view.fit_video()
         self._trim_panel.reset_for_video(0)
         self._show_controls(restart_timer=False)
@@ -1406,8 +1446,21 @@ class VideoPlayer(QWidget):
         ):
             if not self._video_view.is_zoomed:
                 self._video_view.fit_video()
-            if not self._player.hasVideo():
-                self._attach_audio()
+            self._attach_audio()
+            # Ensure an audio track is selected when media has audio streams
+            audio_tracks = self._player.audioTracks()
+            if audio_tracks and self._player.activeAudioTrack() < 0:
+                self._player.setActiveAudioTrack(0)
+
+    def _select_audio_device(self, device) -> None:
+        if device is None:
+            self._user_selected_audio_device_id = None
+            self._sync_audio_device()
+            self._video_view.show_osd("🔊 Ses: Sistem Varsayılanı", True)
+        else:
+            self._user_selected_audio_device_id = bytes(device.id())
+            self._audio_output.setDevice(device)
+            self._video_view.show_osd(f"🔊 Ses: {device.description()}", True)
 
     def _on_seek_start(self) -> None:
         self._is_seeking = True
