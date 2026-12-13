@@ -1,9 +1,9 @@
 {
-  "version": "1.4.4",
-  "tag_name": "v1.4.4",
-  "release_name": "Media Viewer v1.4.4",
-  "changelog": "• Android video ve ses oynatıcıya FFmpeg yazılım ses çözücüsü (AC3, E-AC3, DTS, TrueHD, MP2) ve AudioAttributes ses odağı eklendi\n• Android açılış ve oynatma performansı iyileştirildi: MobileAds ve M3U taraması arka plana alındı, komşu sayfalarda eşzamanlı 3 ExoPlayer açılması engellendi ve arka planda (ON_PAUSE/ON_STOP) otomatik duraklatma eklendi\n• Windows: Sistem ses çıkış cihazı otomatik senkronizasyonu, otomatik ses parçası seçimi ve video sağ tık menüsüne 'Ses Çıkış Cihazı' seçici eklendi\n• Windows açılış ve oynatma performansı düzeltildi: ilk karede ses kontrolü sınırlandı, imageio_ffmpeg tembel yüklendi ve dosya açma pencere çizimi sonrasına alındı",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.4/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.4/MediaViewer_v1.4.4.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.4"
+  "version": "1.4.5",
+  "tag_name": "v1.4.5",
+  "release_name": "Media Viewer v1.4.5",
+  "changelog": "• Windows portable sürümlerde 'Birlikte Aç' (Open With) menüsünden eski sürümün açılması sorunu kalıcı olarak çözüldü: uygulama açılışında çalışan güncel .exe yolu ve eski MediaViewer_v*.exe kayıtları otomatik senkronize edilir (artık manuel .bat temizliği gerekmez)",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.5/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.5/MediaViewer_v1.4.5.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.5"
 }

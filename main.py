@@ -30,6 +30,67 @@ from app import APP_TITLE, get_app_icon
 from app.main_window import MainWindow
 
 
+def _sync_windows_open_with_registration() -> None:
+    """Keep Windows 'Open With' (Birlikte Aç) registry paths synced to the running portable EXE."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        import ctypes
+        import winreg
+
+        exe_path = str(Path(sys.executable).resolve())
+        exe_name = Path(exe_path).name
+        desired_cmd = f'"{exe_path}" "%1"'
+        apps_root = r"Software\Classes\Applications"
+        changed = False
+
+        def _update_cmd(app_key_name: str, create_if_missing: bool = False) -> None:
+            nonlocal changed
+            subkey_path = f"{apps_root}\\{app_key_name}\\shell\\open\\command"
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey_path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+                    try:
+                        cur_val, _ = winreg.QueryValueEx(key, "")
+                    except FileNotFoundError:
+                        cur_val = ""
+                    if cur_val != desired_cmd:
+                        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, desired_cmd)
+                        changed = True
+            except FileNotFoundError:
+                if create_if_missing:
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey_path) as key:
+                        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, desired_cmd)
+                        changed = True
+
+        # 1. Sync Applications\MediaViewer.exe (create if running as MediaViewer.exe, or update if already present)
+        _update_cmd("MediaViewer.exe", create_if_missing=(exe_name.lower() == "mediaviewer.exe"))
+
+        # 2. If running as a versioned filename (e.g. MediaViewer_v1.4.4.exe), sync its own key if present
+        if exe_name.lower() != "mediaviewer.exe":
+            _update_cmd(exe_name, create_if_missing=False)
+
+        # 3. Redirect legacy versioned keys (e.g. MediaViewer_v1.3.5.exe for .webp) to the current EXE
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, apps_root, 0, winreg.KEY_READ) as root_key:
+                idx = 0
+                while True:
+                    try:
+                        sub_name = winreg.EnumKey(root_key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    low = sub_name.lower()
+                    if low.startswith("mediaviewer_v") and low.endswith(".exe") and low != exe_name.lower():
+                        _update_cmd(sub_name, create_if_missing=False)
+        except OSError:
+            pass
+
+        if changed:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+    except Exception:
+        pass
+
+
 def main() -> None:
     """Application entry point."""
     # High DPI support
@@ -51,6 +112,7 @@ def main() -> None:
 
     window = MainWindow()
     window.show()
+    QTimer.singleShot(500, _sync_windows_open_with_registration)
 
     # Open file from command line argument after first window paint
     if len(sys.argv) > 1:
