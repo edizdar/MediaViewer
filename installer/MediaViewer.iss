@@ -2,7 +2,7 @@
 ; Author: Erol Dizdar (https://www.eroldizdar.tr)
 
 #define MyAppName "Media Viewer"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "1.5.1"
 #define MyAppPublisher "Erol Dizdar"
 #define MyAppURL "https://www.eroldizdar.tr"
 #define MyAppExeName "MediaViewer.exe"

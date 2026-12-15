@@ -106,4 +106,21 @@
     <string name="stream_quality">Yayın Kalitesi</string>
     <string name="stream_buffer_low_latency">Düşük Gecikme (IP Kamera)</string>
     <string name="stream_buffer_balanced">Dengeli Tampon (IPTV/HLS)</string>
+    <string name="select_mode">Seç</string>
+    <string name="select_multi">Seç / Toplu İşlem</string>
+    <string name="selected_count">%1$d seçili</string>
+    <string name="select_all">Tümünü Seç</string>
+    <string name="deselect_all">Seçimi Kaldır</string>
+    <string name="copy">Kopyala</string>
+    <string name="move">Taşı</string>
+    <string name="choose_destination_folder">Hedef Klasör Seç</string>
+    <string name="custom_folder_hint">Yeni klasör adı (isteğe bağlı)</string>
+    <string name="confirm_batch_delete_title">%1$d dosya silinsin mi?</string>
+    <string name="confirm_batch_delete_msg">Seçili %1$d dosya kalıcı olarak silinecek.</string>
+    <string name="copy_success">%1$d dosya kopyalandı</string>
+    <string name="copy_partial">%1$d kopyalandı, %2$d başarısız</string>
+    <string name="move_success">%1$d dosya taşındı</string>
+    <string name="batch_delete_success">%1$d dosya silindi</string>
+    <string name="file_op_in_progress">Dosyalar işleniyor…</string>
+    <string name="no_items_selected">En az bir dosya seçin</string>
 </resources>

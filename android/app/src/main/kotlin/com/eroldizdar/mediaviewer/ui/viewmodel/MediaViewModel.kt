@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.eroldizdar.mediaviewer.data.BatchCopyResult
+import com.eroldizdar.mediaviewer.data.BatchDeleteResult
 import com.eroldizdar.mediaviewer.data.DeleteRequestResult
 import com.eroldizdar.mediaviewer.data.MediaRepository
 import com.eroldizdar.mediaviewer.model.MediaItem
@@ -157,6 +159,8 @@ class MediaViewModel(
     }
 
     var pendingDeleteItem: MediaItem? = null
+    var pendingDeleteItems: List<MediaItem> = emptyList()
+    var pendingRemainingDeleteItems: List<MediaItem> = emptyList()
 
     fun closeViewer() {
         _viewerState.value = null
@@ -213,6 +217,34 @@ class MediaViewModel(
     }
 
     fun refreshAfterEdit(context: Context) {
+        loadMedia(context)
+    }
+
+    suspend fun requestDeleteItems(context: Context, items: List<MediaItem>): BatchDeleteResult {
+        return repository.deleteItems(context, items)
+    }
+
+    suspend fun copyItems(context: Context, items: List<MediaItem>, targetRelativeDir: String): BatchCopyResult {
+        return repository.copyItems(context, items, targetRelativeDir)
+    }
+
+    fun onItemsDeleted(context: Context, items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val deletedUris = items.map { it.uriString }.toSet()
+        _galleryState.update { cur ->
+            cur.copy(mediaList = cur.mediaList.filterNot { it.uriString in deletedUris })
+        }
+        _viewerState.value?.let { cur ->
+            val newItems = cur.items.filterNot { it.uriString in deletedUris }
+            if (newItems.isEmpty()) {
+                _viewerState.value = null
+            } else {
+                _viewerState.value = cur.copy(
+                    items = newItems,
+                    initialIndex = cur.initialIndex.coerceAtMost(newItems.size - 1)
+                )
+            }
+        }
         loadMedia(context)
     }
 }

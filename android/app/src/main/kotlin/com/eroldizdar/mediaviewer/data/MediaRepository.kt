@@ -2,9 +2,11 @@ package com.eroldizdar.mediaviewer.data
 
 import android.app.RecoverableSecurityException
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -18,11 +20,28 @@ import com.eroldizdar.mediaviewer.model.MediaTypeFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 sealed class DeleteRequestResult {
     object Success : DeleteRequestResult()
     object Failed : DeleteRequestResult()
     data class NeedsUserConsent(val intentSender: IntentSender) : DeleteRequestResult()
+}
+
+data class BatchCopyResult(
+    val copied: List<MediaItem>,
+    val failed: List<MediaItem>
+)
+
+sealed class BatchDeleteResult {
+    data class Success(val deleted: List<MediaItem>) : BatchDeleteResult()
+    data class NeedsUserConsent(
+        val intentSender: IntentSender,
+        val alreadyDeleted: List<MediaItem>,
+        val consentItems: List<MediaItem>,
+        val remainingItems: List<MediaItem> = emptyList()
+    ) : BatchDeleteResult()
+    data class Failed(val alreadyDeleted: List<MediaItem>) : BatchDeleteResult()
 }
 
 class MediaRepository {
@@ -795,5 +814,265 @@ class MediaRepository {
         }
 
         false
+    }
+
+    @Suppress("DEPRECATION")
+    fun listSuggestedFolders(): List<String> {
+        val result = linkedSetOf(
+            "Pictures/MediaViewer",
+            "Movies/MediaViewer",
+            "DCIM/MediaViewer",
+            "Download/MediaViewer",
+            "Music/MediaViewer",
+            "Pictures",
+            "Movies",
+            "DCIM",
+            "Download",
+            "Music"
+        )
+        val roots = listOf(
+            Environment.DIRECTORY_PICTURES to "Pictures",
+            Environment.DIRECTORY_MOVIES to "Movies",
+            Environment.DIRECTORY_DCIM to "DCIM",
+            Environment.DIRECTORY_DOWNLOADS to "Download",
+            Environment.DIRECTORY_MUSIC to "Music"
+        )
+        for ((envDir, relRoot) in roots) {
+            try {
+                val dir = Environment.getExternalStoragePublicDirectory(envDir)
+                dir?.listFiles()?.forEach { child ->
+                    if (result.size >= 25) return result.toList()
+                    if (child.isDirectory && !child.name.startsWith(".")) {
+                        result.add("$relRoot/${child.name}")
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return result.toList()
+    }
+
+    @Suppress("DEPRECATION")
+    suspend fun copyItems(
+        context: Context,
+        items: List<MediaItem>,
+        targetRelativeDir: String
+    ): BatchCopyResult = withContext(Dispatchers.IO) {
+        val relDir = targetRelativeDir.trim().trim('/').ifEmpty { "Download/MediaViewer" }
+        val copied = mutableListOf<MediaItem>()
+        val failed = mutableListOf<MediaItem>()
+        val buffer = ByteArray(64 * 1024)
+
+        for (item in items) {
+            var success = false
+            try {
+                val inputStream = try {
+                    context.contentResolver.openInputStream(item.uri)
+                } catch (_: Exception) {
+                    null
+                } ?: item.path?.let { p ->
+                    File(p).takeIf { it.exists() }?.inputStream()
+                }
+
+                if (inputStream == null) {
+                    failed.add(item)
+                    continue
+                }
+
+                inputStream.use { input ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val (collection, finalRelDir) = when {
+                            relDir.startsWith("Download", ignoreCase = true) ->
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI to relDir
+                            item.mediaType == MediaType.IMAGE &&
+                                (relDir.startsWith("Pictures", ignoreCase = true) || relDir.startsWith("DCIM", ignoreCase = true)) ->
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI to relDir
+                            item.mediaType == MediaType.VIDEO &&
+                                (relDir.startsWith("Movies", ignoreCase = true) ||
+                                    relDir.startsWith("DCIM", ignoreCase = true) ||
+                                    relDir.startsWith("Pictures", ignoreCase = true)) ->
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to relDir
+                            item.mediaType == MediaType.AUDIO &&
+                                relDir.startsWith("Music", ignoreCase = true) ->
+                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to relDir
+                            else -> {
+                                val sub = relDir.substringAfterLast('/')
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI to "Download/$sub"
+                            }
+                        }
+
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
+                            put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType.ifBlank { "application/octet-stream" })
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, finalRelDir)
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val destUri = context.contentResolver.insert(collection, values)
+                        if (destUri != null) {
+                            try {
+                                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        out.write(buffer, 0, read)
+                                    }
+                                    out.flush()
+                                } ?: throw IllegalStateException("Cannot open output stream")
+                                val doneValues = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                }
+                                context.contentResolver.update(destUri, doneValues, null, null)
+                                success = true
+                            } catch (e: Exception) {
+                                try {
+                                    context.contentResolver.delete(destUri, null, null)
+                                } catch (_: Exception) {}
+                                throw e
+                            }
+                        }
+                    } else {
+                        val destDir = File(Environment.getExternalStorageDirectory(), relDir).apply { mkdirs() }
+                        val rawFile = File(item.name)
+                        val baseName = rawFile.nameWithoutExtension.ifBlank { "media" }
+                        val ext = rawFile.extension
+                        var destFile = File(destDir, item.name)
+                        var counter = 1
+                        while (destFile.exists()) {
+                            val candidate = if (ext.isNotEmpty()) "${baseName}_$counter.$ext" else "${baseName}_$counter"
+                            destFile = File(destDir, candidate)
+                            counter++
+                        }
+                        FileOutputStream(destFile).use { out ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                out.write(buffer, 0, read)
+                            }
+                            out.flush()
+                        }
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(destFile.absolutePath),
+                            arrayOf(item.mimeType),
+                            null
+                        )
+                        success = true
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
+            if (success) copied.add(item) else failed.add(item)
+        }
+
+        BatchCopyResult(copied, failed)
+    }
+
+    suspend fun deleteItems(context: Context, items: List<MediaItem>): BatchDeleteResult = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext BatchDeleteResult.Success(emptyList())
+
+        val deleted = mutableListOf<MediaItem>()
+        val remaining = mutableListOf<MediaItem>()
+
+        for (item in items) {
+            var itemDeleted = false
+
+            val directPath = if (item.uri.scheme == "file") item.uri.path else item.path
+            if (!directPath.isNullOrEmpty()) {
+                try {
+                    val f = File(directPath)
+                    if (f.exists() && f.delete()) {
+                        findCanonicalMediaStoreUri(context, item)?.let { msUri ->
+                            try {
+                                context.contentResolver.delete(msUri, null, null)
+                            } catch (_: Exception) {}
+                        }
+                        itemDeleted = true
+                    }
+                } catch (_: Exception) {}
+            }
+
+            if (!itemDeleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+                val canonicalUri = findCanonicalMediaStoreUri(context, item)
+                val targetUri = canonicalUri ?: item.uri
+                try {
+                    if (context.contentResolver.delete(targetUri, null, null) > 0) itemDeleted = true
+                } catch (_: Exception) {}
+                if (!itemDeleted && canonicalUri != null && canonicalUri != item.uri) {
+                    try {
+                        if (context.contentResolver.delete(canonicalUri, null, null) > 0) itemDeleted = true
+                    } catch (_: Exception) {}
+                }
+            }
+
+            if (!itemDeleted) {
+                val canonicalUri = findCanonicalMediaStoreUri(context, item)
+                val targetUri = canonicalUri ?: item.uri
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    try {
+                        if (context.contentResolver.delete(targetUri, null, null) > 0) itemDeleted = true
+                    } catch (_: Exception) {}
+                } else {
+                    try {
+                        if (context.contentResolver.delete(targetUri, null, null) > 0) itemDeleted = true
+                    } catch (_: SecurityException) {
+                        // Needs user consent on Android 10+
+                    } catch (_: Exception) {}
+                }
+            }
+
+            if (itemDeleted) deleted.add(item) else remaining.add(item)
+        }
+
+        if (remaining.isEmpty()) {
+            return@withContext BatchDeleteResult.Success(deleted)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val consentItems = mutableListOf<MediaItem>()
+            val uris = mutableListOf<Uri>()
+            for (item in remaining) {
+                val targetUri = findCanonicalMediaStoreUri(context, item) ?: item.uri
+                if (targetUri.authority == MediaStore.AUTHORITY) {
+                    consentItems.add(item)
+                    uris.add(targetUri)
+                }
+            }
+            if (uris.isNotEmpty()) {
+                try {
+                    val pi = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                    return@withContext BatchDeleteResult.NeedsUserConsent(
+                        intentSender = pi.intentSender,
+                        alreadyDeleted = deleted,
+                        consentItems = consentItems
+                    )
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            for ((idx, item) in remaining.withIndex()) {
+                val targetUri = findCanonicalMediaStoreUri(context, item) ?: item.uri
+                if (targetUri.authority == MediaStore.AUTHORITY) {
+                    try {
+                        if (context.contentResolver.delete(targetUri, null, null) > 0) {
+                            deleted.add(item)
+                        }
+                    } catch (e: RecoverableSecurityException) {
+                        val rest = remaining.drop(idx + 1)
+                        return@withContext BatchDeleteResult.NeedsUserConsent(
+                            intentSender = e.userAction.actionIntent.intentSender,
+                            alreadyDeleted = deleted,
+                            consentItems = listOf(item),
+                            remainingItems = rest
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        if (deleted.isNotEmpty()) BatchDeleteResult.Success(deleted) else BatchDeleteResult.Failed(deleted)
     }
 }

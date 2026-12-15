@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -17,12 +18,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -86,6 +97,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
@@ -112,6 +124,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -152,7 +165,8 @@ import com.eroldizdar.mediaviewer.ui.viewmodel.MediaViewModel
 fun GalleryScreen(
     viewModel: MediaViewModel,
     onItemClick: (items: List<MediaItem>, index: Int) -> Unit,
-    onDeleteItem: (MediaItem) -> Unit = {}
+    onDeleteItem: (MediaItem) -> Unit = {},
+    onDeleteItems: (List<MediaItem>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val state by viewModel.galleryState.collectAsState()
@@ -230,6 +244,24 @@ fun GalleryScreen(
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var showUpdateBanner by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fileOpMode by remember { mutableStateOf<String?>(null) }
+    var fileOpTargets by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var isFileOpRunning by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.currentFilter) {
+        gridState.scrollToItem(0, 0)
+        selectionMode = false
+        selectedUris = emptySet()
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedUris = emptySet()
+    }
 
     val triggerDelete: (MediaItem) -> Unit = { item ->
         if (SettingsManager.confirmDeleteState.value) {
@@ -254,6 +286,92 @@ fun GalleryScreen(
     Scaffold(
         containerColor = DarkBackground,
         topBar = {
+            if (selectionMode) {
+                val selectedItems = state.mediaList.filter { it.uriString in selectedUris }
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color(0xFF1A2744),
+                        titleContentColor = TextPrimary
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            selectionMode = false
+                            selectedUris = emptySet()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.close),
+                                tint = TextPrimary
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.selected_count, selectedUris.size),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        )
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            selectedUris = if (selectedUris.size == state.mediaList.size && state.mediaList.isNotEmpty()) {
+                                emptySet()
+                            } else {
+                                state.mediaList.map { it.uriString }.toSet()
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.SelectAll,
+                                contentDescription = stringResource(R.string.select_all),
+                                tint = AccentCyan
+                            )
+                        }
+                        IconButton(onClick = {
+                            if (selectedItems.isEmpty()) {
+                                Toast.makeText(context, context.getString(R.string.no_items_selected), Toast.LENGTH_SHORT).show()
+                            } else {
+                                fileOpTargets = selectedItems
+                                fileOpMode = "COPY"
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = stringResource(R.string.copy),
+                                tint = TextPrimary
+                            )
+                        }
+                        IconButton(onClick = {
+                            if (selectedItems.isEmpty()) {
+                                Toast.makeText(context, context.getString(R.string.no_items_selected), Toast.LENGTH_SHORT).show()
+                            } else {
+                                fileOpTargets = selectedItems
+                                fileOpMode = "MOVE"
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.DriveFileMove,
+                                contentDescription = stringResource(R.string.move),
+                                tint = AccentBlue
+                            )
+                        }
+                        IconButton(onClick = {
+                            if (selectedItems.isEmpty()) {
+                                Toast.makeText(context, context.getString(R.string.no_items_selected), Toast.LENGTH_SHORT).show()
+                            } else {
+                                showBatchDeleteConfirm = true
+                            }
+                        }) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.delete),
+                                tint = AccentRed
+                            )
+                        }
+                    }
+                )
+            } else {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = DarkSurface,
@@ -290,6 +408,21 @@ fun GalleryScreen(
                     }
                 },
                 actions = {
+                    if (state.currentFilter != MediaTypeFilter.IPTV && state.mediaList.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                selectionMode = true
+                                selectedUris = emptySet()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Checklist,
+                                contentDescription = stringResource(R.string.select_mode),
+                                tint = TextSecondary
+                            )
+                        }
+                    }
+
                     // Quick Action: IPTV / M3U Tab
                     IconButton(
                         onClick = {
@@ -402,6 +535,7 @@ fun GalleryScreen(
                     }
                 }
             )
+            }
         },
         bottomBar = {
             BannerAdView()
@@ -495,7 +629,9 @@ fun GalleryScreen(
             // Content
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
                     .padding(horizontal = 4.dp)
             ) {
                 when {
@@ -574,6 +710,7 @@ fun GalleryScreen(
                     }
                     else -> {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 110.dp),
                             contentPadding = PaddingValues(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -586,9 +723,60 @@ fun GalleryScreen(
                             ) { index, item ->
                                 MediaThumbnailItem(
                                     item = item,
-                                    onClick = { onItemClick(state.mediaList, index) },
+                                    selectionMode = selectionMode,
+                                    isSelected = item.uriString in selectedUris,
+                                    onClick = {
+                                        if (selectionMode) {
+                                            selectedUris = if (item.uriString in selectedUris) {
+                                                selectedUris - item.uriString
+                                            } else {
+                                                selectedUris + item.uriString
+                                            }
+                                        } else {
+                                            onItemClick(state.mediaList, index)
+                                        }
+                                    },
                                     onLongClick = { contextMenuTarget = index to item },
-                                    onDeleteShortcut = { triggerDelete(item) }
+                                    onDeleteShortcut = { triggerDelete(item) },
+                                    onFocused = {
+                                        val itemInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                                        if (itemInfo != null) {
+                                            if (itemInfo.row == 0 && (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0)) {
+                                                coroutineScope.launch { gridState.animateScrollToItem(0, 0) }
+                                            } else if (itemInfo.offset.y < 0) {
+                                                coroutineScope.launch { gridState.animateScrollBy(itemInfo.offset.y.toFloat() - 12f) }
+                                            }
+                                        }
+                                    },
+                                    onDpadUp = {
+                                        val visible = gridState.layoutInfo.visibleItemsInfo
+                                        val currentInfo = visible.firstOrNull { it.index == index }
+                                        if (currentInfo == null) {
+                                            false
+                                        } else if (currentInfo.row == 0) {
+                                            if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+                                                coroutineScope.launch { gridState.animateScrollToItem(0, 0) }
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            val aboveInfo = visible.firstOrNull {
+                                                it.row == currentInfo.row - 1 && it.column == currentInfo.column
+                                            }
+                                            if (aboveInfo == null) {
+                                                val cols = (visible.maxOfOrNull { it.column } ?: 0) + 1
+                                                val targetIndex = (index - cols).coerceAtLeast(0)
+                                                coroutineScope.launch { gridState.scrollToItem(targetIndex, 0) }
+                                                true
+                                            } else {
+                                                if (aboveInfo.row == 0 && (aboveInfo.offset.y < 0 || gridState.firstVisibleItemScrollOffset > 0)) {
+                                                    coroutineScope.launch { gridState.animateScrollToItem(0, 0) }
+                                                }
+                                                false
+                                            }
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -725,6 +913,36 @@ fun GalleryScreen(
                             }
                         )
                         GalleryActionMenuButton(
+                            icon = Icons.Default.Checklist,
+                            label = stringResource(R.string.select_multi),
+                            tint = AccentCyan,
+                            onClick = {
+                                contextMenuTarget = null
+                                selectionMode = true
+                                selectedUris = setOf(targetItem.uriString)
+                            }
+                        )
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.ContentCopy,
+                            label = stringResource(R.string.copy),
+                            tint = TextPrimary,
+                            onClick = {
+                                contextMenuTarget = null
+                                fileOpTargets = listOf(targetItem)
+                                fileOpMode = "COPY"
+                            }
+                        )
+                        GalleryActionMenuButton(
+                            icon = Icons.Default.DriveFileMove,
+                            label = stringResource(R.string.move),
+                            tint = AccentBlue,
+                            onClick = {
+                                contextMenuTarget = null
+                                fileOpTargets = listOf(targetItem)
+                                fileOpMode = "MOVE"
+                            }
+                        )
+                        GalleryActionMenuButton(
                             icon = Icons.Default.Share,
                             label = stringResource(R.string.share),
                             tint = TextPrimary,
@@ -815,6 +1033,167 @@ fun GalleryScreen(
                 onDismiss = { infoItem = null }
             )
         }
+
+        // Batch delete confirmation dialog
+        if (showBatchDeleteConfirm) {
+            val selectedItems = state.mediaList.filter { it.uriString in selectedUris }
+            AlertDialog(
+                onDismissRequest = { showBatchDeleteConfirm = false },
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = stringResource(R.string.confirm_batch_delete_title, selectedItems.size),
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.confirm_batch_delete_msg, selectedItems.size),
+                        color = TextSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showBatchDeleteConfirm = false
+                            selectionMode = false
+                            selectedUris = emptySet()
+                            onDeleteItems(selectedItems)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
+                    ) {
+                        Text(stringResource(R.string.delete), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                        Text(stringResource(R.string.cancel), color = TextSecondary)
+                    }
+                }
+            )
+        }
+
+        // Destination Folder Picker for Copy / Move
+        val activeFileOp = fileOpMode
+        if (activeFileOp != null && fileOpTargets.isNotEmpty()) {
+            val suggestedFolders = remember(activeFileOp) { viewModel.repository.listSuggestedFolders() }
+            var customFolderName by remember(activeFileOp) { mutableStateOf("") }
+
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isFileOpRunning) {
+                        fileOpMode = null
+                        fileOpTargets = emptyList()
+                    }
+                },
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(16.dp),
+                title = {
+                    Text(
+                        text = stringResource(R.string.choose_destination_folder),
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = customFolderName,
+                            onValueChange = { customFolderName = it },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.custom_folder_hint), fontSize = 12.sp) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            suggestedFolders.forEach { folderRel ->
+                                GalleryActionMenuButton(
+                                    icon = Icons.Default.Folder,
+                                    label = folderRel,
+                                    tint = AccentCyan,
+                                    onClick = {
+                                        val targets = fileOpTargets
+                                        val mode = activeFileOp
+                                        val cleanSub = customFolderName.trim().trim('/').replace("\\", "")
+                                        val destDir = if (cleanSub.isNotEmpty()) "$folderRel/$cleanSub" else folderRel
+                                        fileOpMode = null
+                                        fileOpTargets = emptyList()
+                                        isFileOpRunning = true
+                                        coroutineScope.launch {
+                                            val result = viewModel.copyItems(context, targets, destDir)
+                                            isFileOpRunning = false
+                                            selectionMode = false
+                                            selectedUris = emptySet()
+                                            if (mode == "MOVE") {
+                                                if (result.copied.isNotEmpty()) {
+                                                    onDeleteItems(result.copied)
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.move_success, result.copied.size),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.copy_partial, 0, result.failed.size),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            } else {
+                                                viewModel.loadMedia(context)
+                                                val msg = if (result.failed.isEmpty()) {
+                                                    context.getString(R.string.copy_success, result.copied.size)
+                                                } else {
+                                                    context.getString(R.string.copy_partial, result.copied.size, result.failed.size)
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        fileOpMode = null
+                        fileOpTargets = emptyList()
+                    }) {
+                        Text(stringResource(R.string.cancel), color = TextSecondary)
+                    }
+                }
+            )
+        }
+
+        if (isFileOpRunning) {
+            AlertDialog(
+                onDismissRequest = {},
+                containerColor = DarkSurface,
+                shape = RoundedCornerShape(14.dp),
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(color = AccentCyan, modifier = Modifier.size(28.dp))
+                        Text(stringResource(R.string.file_op_in_progress), color = TextPrimary)
+                    }
+                },
+                confirmButton = {}
+            )
+        }
     }
 }
 
@@ -893,7 +1272,10 @@ private fun IptvTabContent(
     onDeleteSavedStream: (SavedStream) -> Unit,
     onOpenLocalM3u: (MediaItem) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 10.dp),
@@ -913,7 +1295,12 @@ private fun IptvTabContent(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .onFocusChanged { addFocused = it.isFocused }
+                        .onFocusChanged {
+                            addFocused = it.isFocused
+                            if (it.isFocused && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                                scope.launch { listState.animateScrollToItem(0, 0) }
+                            }
+                        }
                         .border(
                             width = if (addFocused) 2.dp else 0.dp,
                             color = if (addFocused) Color.White else Color.Transparent,
@@ -938,7 +1325,12 @@ private fun IptvTabContent(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .onFocusChanged { pickFocused = it.isFocused }
+                        .onFocusChanged {
+                            pickFocused = it.isFocused
+                            if (it.isFocused && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+                                scope.launch { listState.animateScrollToItem(0, 0) }
+                            }
+                        }
                         .border(
                             width = if (pickFocused) 2.dp else 1.dp,
                             color = if (pickFocused) AccentCyan else AccentCyan.copy(alpha = 0.4f),
@@ -1158,9 +1550,13 @@ private fun GalleryActionMenuButton(
 @Composable
 private fun MediaThumbnailItem(
     item: MediaItem,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onDeleteShortcut: () -> Unit
+    onDeleteShortcut: () -> Unit,
+    onFocused: () -> Unit = {},
+    onDpadUp: () -> Boolean = { false }
 ) {
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
@@ -1172,16 +1568,28 @@ private fun MediaThumbnailItem(
             .clip(RoundedCornerShape(8.dp))
             .background(DarkSurfaceElevated)
             .border(
-                width = if (isFocused) 3.dp else 0.dp,
-                color = if (isFocused) AccentCyan else Color.Transparent,
+                width = when {
+                    isFocused -> 3.dp
+                    isSelected -> 3.dp
+                    else -> 0.dp
+                },
+                color = when {
+                    isFocused -> AccentCyan
+                    isSelected -> AccentBlue
+                    else -> Color.Transparent
+                },
                 shape = RoundedCornerShape(8.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocused()
+            }
             .onPreviewKeyEvent { event ->
                 val keyCode = event.nativeKeyEvent.keyCode
                 when (event.type) {
                     KeyEventType.KeyDown -> {
                         when (keyCode) {
+                            AndroidKeyEvent.KEYCODE_DPAD_UP -> onDpadUp()
                             AndroidKeyEvent.KEYCODE_MENU, AndroidKeyEvent.KEYCODE_INFO -> {
                                 onLongClick()
                                 true
@@ -1355,6 +1763,34 @@ private fun MediaThumbnailItem(
                 }
             }
         }
+
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (isSelected) AccentBlue.copy(alpha = 0.25f) else Color.Transparent)
+            )
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) AccentCyan else Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .align(Alignment.TopStart)
+                    .border(1.5.dp, Color.White, CircleShape)
+            ) {
+                if (isSelected) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1504,9 +1940,16 @@ private fun checkMediaPermissions(context: Context): Boolean {
         val img = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
         val vid = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO)
         val aud = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO)
+        val visualSelected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            ) == PackageManager.PERMISSION_GRANTED
+        } else false
         img == PackageManager.PERMISSION_GRANTED ||
             vid == PackageManager.PERMISSION_GRANTED ||
-            aud == PackageManager.PERMISSION_GRANTED
+            aud == PackageManager.PERMISSION_GRANTED ||
+            visualSelected
     } else {
         val ext = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
         ext == PackageManager.PERMISSION_GRANTED

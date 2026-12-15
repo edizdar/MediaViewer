@@ -23,6 +23,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import android.provider.MediaStore
 import androidx.lifecycle.lifecycleScope
+import com.eroldizdar.mediaviewer.data.BatchDeleteResult
 import com.eroldizdar.mediaviewer.data.DeleteRequestResult
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.ui.gallery.GalleryScreen
@@ -88,6 +89,35 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            } else if (viewModel.pendingDeleteItems.isNotEmpty()) {
+                val consentedItems = viewModel.pendingDeleteItems
+                val remainingItems = viewModel.pendingRemainingDeleteItems
+                viewModel.pendingDeleteItems = emptyList()
+                viewModel.pendingRemainingDeleteItems = emptyList()
+
+                if (result.resultCode == Activity.RESULT_OK) {
+                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                        val firstItem = consentedItems.firstOrNull()
+                        if (firstItem != null) {
+                            viewModel.executeDeleteAfterPermission(this@MainActivity, firstItem) { success ->
+                                if (remainingItems.isNotEmpty()) {
+                                    deleteMediaItemsWithPermission(remainingItems)
+                                } else if (success) {
+                                    Toast.makeText(this@MainActivity, getString(R.string.delete_success), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(this@MainActivity, getString(R.string.delete_failed), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    } else {
+                        viewModel.onItemsDeleted(this@MainActivity, consentedItems)
+                        Toast.makeText(
+                            this@MainActivity,
+                            getString(R.string.batch_delete_success, consentedItems.size),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
         }
 
@@ -111,6 +141,45 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 is DeleteRequestResult.Failed -> {
+                    Toast.makeText(this@MainActivity, getString(R.string.delete_failed), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun deleteMediaItemsWithPermission(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        lifecycleScope.launch {
+            when (val result = viewModel.requestDeleteItems(this@MainActivity, items)) {
+                is BatchDeleteResult.Success -> {
+                    viewModel.onItemsDeleted(this@MainActivity, result.deleted)
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.batch_delete_success, result.deleted.size),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                is BatchDeleteResult.NeedsUserConsent -> {
+                    if (result.alreadyDeleted.isNotEmpty()) {
+                        viewModel.onItemsDeleted(this@MainActivity, result.alreadyDeleted)
+                    }
+                    viewModel.pendingDeleteItems = result.consentItems
+                    viewModel.pendingRemainingDeleteItems = result.remainingItems
+                    try {
+                        deleteLauncher.launch(
+                            IntentSenderRequest.Builder(result.intentSender).build()
+                        )
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        viewModel.pendingDeleteItems = emptyList()
+                        viewModel.pendingRemainingDeleteItems = emptyList()
+                        Toast.makeText(this@MainActivity, getString(R.string.delete_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                is BatchDeleteResult.Failed -> {
+                    if (result.alreadyDeleted.isNotEmpty()) {
+                        viewModel.onItemsDeleted(this@MainActivity, result.alreadyDeleted)
+                    }
                     Toast.makeText(this@MainActivity, getString(R.string.delete_failed), Toast.LENGTH_SHORT).show()
                 }
             }
@@ -172,6 +241,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDeleteItem = { itemToDelete ->
                                         deleteMediaItemWithPermission(itemToDelete)
+                                    },
+                                    onDeleteItems = { itemsToDelete ->
+                                        deleteMediaItemsWithPermission(itemsToDelete)
                                     }
                                 )
                             }

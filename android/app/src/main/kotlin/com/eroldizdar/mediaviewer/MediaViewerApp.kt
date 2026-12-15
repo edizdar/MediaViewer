@@ -2,6 +2,8 @@ package com.eroldizdar.mediaviewer
 
 import android.app.Application
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
@@ -10,15 +12,22 @@ import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.google.android.gms.ads.MobileAds
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MediaViewerApp : Application(), ImageLoaderFactory {
+    companion object {
+        val isAdsInitialized = MutableStateFlow(false)
+    }
+
     override fun onCreate() {
         super.onCreate()
-        Thread {
+        Handler(Looper.getMainLooper()).post {
             try {
-                MobileAds.initialize(this) {}
+                MobileAds.initialize(this) {
+                    isAdsInitialized.value = true
+                }
             } catch (_: Exception) {}
-        }.start()
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

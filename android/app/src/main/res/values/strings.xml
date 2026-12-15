@@ -106,4 +106,21 @@
     <string name="stream_quality">Stream Quality</string>
     <string name="stream_buffer_low_latency">Low Latency (IP Camera)</string>
     <string name="stream_buffer_balanced">Balanced Buffer (IPTV/HLS)</string>
+    <string name="select_mode">Select</string>
+    <string name="select_multi">Select / Multi-Select</string>
+    <string name="selected_count">%1$d selected</string>
+    <string name="select_all">Select All</string>
+    <string name="deselect_all">Deselect All</string>
+    <string name="copy">Copy</string>
+    <string name="move">Move</string>
+    <string name="choose_destination_folder">Choose Destination Folder</string>
+    <string name="custom_folder_hint">New folder name (optional)</string>
+    <string name="confirm_batch_delete_title">Delete %1$d items?</string>
+    <string name="confirm_batch_delete_msg">The selected %1$d files will be permanently deleted.</string>
+    <string name="copy_success">%1$d file(s) copied</string>
+    <string name="copy_partial">%1$d copied, %2$d failed</string>
+    <string name="move_success">%1$d file(s) moved</string>
+    <string name="batch_delete_success">%1$d file(s) deleted</string>
+    <string name="file_op_in_progress">Processing files…</string>
+    <string name="no_items_selected">Select at least one file</string>
 </resources>
