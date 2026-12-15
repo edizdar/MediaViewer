@@ -4,7 +4,7 @@
 [![Platform - Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?logo=windows)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
 [![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.4.5-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.4.5)
+[![Version](https://img.shields.io/badge/Version-v1.5.0-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.5.0)
 [![Website](https://img.shields.io/badge/Official%20Website-eroldizdar.tr-blue)](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 **Media Viewer**, hem Windows masaüstü hem de Android için geliştirilmiş; fotoğraflarınızı incelerken aynı zamanda videolarınızı ve ses dosyalarınızı tek bir çatı altında oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.
@@ -15,8 +15,9 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 
 ## 📥 İndir / Download
 
-- **Windows Masaüstü (.exe):** [MediaViewer.exe](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
-- **Android Mobil (.apk):** [MediaViewer.apk](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
+- **Windows Kurulum Paketi (Önerilen / Recommended — Hızlı Açılış):** [MediaViewer_Setup.exe](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer_Setup.exe)
+- **Windows Taşınabilir / Portable (.exe):** [MediaViewer.exe](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
+- **Android Mobil / TV (.apk):** [MediaViewer.apk](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
 - **Resmi Web Sitesi / Official Webpage:** [eroldizdar.tr/p/mediaviewer.html](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 ---
@@ -37,7 +38,8 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 - 🛠️ **Akıllı Çözücü & Siyah Ekran Koruması:** HEVC/H.265 gibi eksik codec durumlarında uyarı bildirimi ve dahili FFmpeg ile tek tıkla standart MP4 formatına dönüştürme.
 - 🎨 **Dahili Işık / Renk Ayarları (`Ctrl + J`):** Karanlık fotoğrafları ve videoları tek tıkla aydınlatmak için Parlaklık, Kontrast ve Gamma ayarları.
 - 📋 **Özel Oynatma Listeleri (`Ctrl + L`):** Medyaları sıraya dizin, standart `.m3u8` veya `.mvpl` olarak kaydedin ve açın.
-- ⚡ **Taşınabilir (Portable):** Kurulum yok, tek dosya `.exe`. USB'de veya masaüstünde hemen çalışır.
+- ✨ **Fotoğraf Stüdyosu Düzenleyici (`Ctrl + E`):** Kırpma/döndürme/çevirme, pozlama/kontrast/doygunluk/sıcaklık/netlik ayarları, 8 renk filtresi, serbest çizim/metin/ok/kutu işaretleme, yeniden boyutlandırma ve tek tıkla arka plan kaldırma.
+- ⚡ **Hızlı Kurulum & Taşınabilir (Setup & Portable):** `<1 sn` soğuk açılışlı Windows kurulum paketi (`MediaViewer_Setup.exe`) ve kurulum gerektirmeyen tek dosya `.exe`.
 
 ### English (EN)
 - 🖼️ **All-In-One Hub:** Supports JPG, PNG, GIF, WebP, SVG, BMP, and MP4, MOV, AVI, WebM, MKV under one roof.
@@ -50,7 +52,8 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 - 🎬 **Video Zoom & Arrow Key Pan:** Zoom into playing videos and navigate hidden areas using arrow keys (`← → ↑ ↓`).
 - 🎨 **Real-Time Color Correction (`Ctrl + J`):** Rescue dark or underexposed photos with Brightness, Contrast, and Gamma sliders.
 - 📋 **Custom Playlists (`Ctrl + L`):** Create, save, and export standard `#EXTM3U` and `.mvpl` sequential playlists.
-- ⚡ **100% Portable:** Single executable file. No installation or admin privileges needed.
+- ✨ **Photo Studio Editor (`Ctrl + E`):** Crop/rotate/flip, exposure/contrast/saturation/temperature/sharpness adjustments, 8 color filters, freehand/text/arrow/box markup, resize, and one-click background removal.
+- ⚡ **Fast Installer & Portable:** `<1s` cold launch Windows installer (`MediaViewer_Setup.exe`) plus zero-install portable `.exe`.
 
 ---
 
@@ -67,6 +70,7 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 | **`F11` / Çift Tık** | Tam Ekran Aç / Kapat | Toggle Fullscreen |
 | **`Esc`** | Tam Ekrandan Çık | Exit Fullscreen |
 | **`Space`** | Video: Oynat/Duraklat • Foto: Sonraki | Video: Play/Pause • Photo: Next |
+| **`Ctrl + E`** | Fotoğraf Stüdyosu Düzenleyici | Photo Studio Editor |
 | **`Ctrl + J`** | Renk Ayarları Paneli | Color Adjustments Panel |
 | **`T`** | Video Kırpma / Kesme Modu | Video Trim & Cut Mode |
 | **`C`** | Fotoğraf / Video Alan Kırpma | Crop Area Selection |

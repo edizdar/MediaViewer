@@ -281,6 +281,7 @@ class MainWindow(QMainWindow):
         self._bottom_toolbar.rotate_ccw_clicked.connect(self._image_viewer.rotate_ccw)
         self._bottom_toolbar.crop_clicked.connect(self._toggle_image_crop)
         self._bottom_toolbar.upscale_clicked.connect(self._show_upscale_dialog)
+        self._bottom_toolbar.edit_photo_clicked.connect(self._open_photo_editor)
         self._bottom_toolbar.delete_clicked.connect(self._delete_current_file)
         self._bottom_toolbar.adjustments_toggled.connect(self._toggle_adjustments)
 
@@ -330,6 +331,7 @@ class MainWindow(QMainWindow):
             "Delete": self._delete_current_file,
             "Ctrl+J": self._toggle_adjustments,
             "Ctrl+L": self._toggle_playlist,
+            "Ctrl+E": self._open_photo_editor,
             "Ctrl+Shift+U": self._show_upscale_dialog,
             "Ctrl+R": self._video_player.toggle_stream_recording,
             "F1": self._show_help_dialog,
@@ -1049,6 +1051,19 @@ class MainWindow(QMainWindow):
                     "Hata",
                     "Fotoğraf kaydedilemedi!",
                 )
+
+    def _open_photo_editor(self) -> None:
+        """Open the comprehensive Photo Studio Editor for the current image."""
+        if self._stack.currentIndex() != 1:
+            return
+        cur_img = getattr(self._image_viewer, "_original_image", None)
+        if cur_img is None or cur_img.isNull():
+            return
+        from app.photo_editor_dialog import PhotoEditorDialog
+
+        dlg = PhotoEditorDialog(cur_img, self._file_manager.current_file, self)
+        dlg.image_saved.connect(lambda saved_path: self.open_file(saved_path))
+        dlg.exec()
 
     def _toggle_image_crop(self) -> None:
         """Toggle interactive crop mode on images."""

@@ -262,6 +262,7 @@ class BottomToolbar(QWidget):
     rotate_ccw_clicked = Signal()
     crop_clicked = Signal()
     upscale_clicked = Signal()
+    edit_photo_clicked = Signal()
     delete_clicked = Signal()
     adjustments_toggled = Signal()
 
@@ -330,6 +331,15 @@ class BottomToolbar(QWidget):
         self._upscale_btn.clicked.connect(self.upscale_clicked)
         img_layout.addWidget(self._upscale_btn)
 
+        # Photo Studio Editor button
+        is_tr = get_localization().current_language == "tr"
+        self._edit_photo_btn = _icon_button(
+            "✨ Düzenle" if is_tr else "✨ Edit",
+            "Fotoğraf Stüdyosu / Düzenle (Ctrl+E)" if is_tr else "Photo Studio / Edit (Ctrl+E)",
+        )
+        self._edit_photo_btn.clicked.connect(self.edit_photo_clicked)
+        img_layout.addWidget(self._edit_photo_btn)
+
         layout.addWidget(self._image_controls)
 
         # ── Spacer ──
@@ -366,6 +376,7 @@ class BottomToolbar(QWidget):
         self._crop_sep.setVisible(visible)
         self._crop_btn.setVisible(visible)
         self._upscale_btn.setVisible(visible)
+        self._edit_photo_btn.setVisible(visible)
         self._adj_sep.setVisible(visible)
         self._adj_btn.setVisible(visible)
 
@@ -379,6 +390,11 @@ class BottomToolbar(QWidget):
         self._rotate_cw_btn.setToolTip(loc("rotate_cw_tip"))
         self._crop_btn.setToolTip(loc("crop_tip"))
         self._upscale_btn.setToolTip(loc("upscale_tip"))
+        is_tr = get_localization().current_language == "tr"
+        self._edit_photo_btn.setText("✨ Düzenle" if is_tr else "✨ Edit")
+        self._edit_photo_btn.setToolTip(
+            "Fotoğraf Stüdyosu / Düzenle (Ctrl+E)" if is_tr else "Photo Studio / Edit (Ctrl+E)"
+        )
         self._delete_btn.setToolTip(loc("delete_tip"))
         self._adj_btn.setToolTip(loc("adj_tip"))
 

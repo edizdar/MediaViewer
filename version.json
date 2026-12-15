@@ -1,9 +1,10 @@
 {
-  "version": "1.4.5",
-  "tag_name": "v1.4.5",
-  "release_name": "Media Viewer v1.4.5",
-  "changelog": "• Windows portable sürümlerde 'Birlikte Aç' (Open With) menüsünden eski sürümün açılması sorunu kalıcı olarak çözüldü: uygulama açılışında çalışan güncel .exe yolu ve eski MediaViewer_v*.exe kayıtları otomatik senkronize edilir (artık manuel .bat temizliği gerekmez)",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.5/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.4.5/MediaViewer_v1.4.5.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.4.5"
+  "version": "1.5.0",
+  "tag_name": "v1.5.0",
+  "release_name": "Media Viewer v1.5.0",
+  "changelog": "• Yeni Fotoğraf Stüdyosu Düzenleyici (Ctrl+E): Kırpma/döndürme/çevirme, pozlama/kontrast/doygunluk/sıcaklık/netlik ayarları, 8 renk filtresi, serbest çizim/metin/ok/kutu işaretleme, yeniden boyutlandırma ve tek tıkla arka plan kaldırma\n• Hızlı Windows Kurulum Paketi (MediaViewer_Setup.exe): --onedir mimarisiyle <1 sn soğuk açılış, otomatik 'Birlikte Aç' kaydı ve kurulu sürüm için Setup tabanlı akıllı güncelleyici\n• Android FFmpeg ses çözücü (media3-ffmpeg-decoder), arka planda AdMob/M3U başlatma ve yaşam döngüsü ses duraklatma düzeltmeleri\n• Windows ses çıkış cihazı senkronizasyonu, sağ tık ses çıkış seçimi ve ertelenmiş başlangıç yüklemesi",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.0/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.0/MediaViewer_v1.5.0.exe",
+  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.0/MediaViewer_Setup.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.5.0"
 }

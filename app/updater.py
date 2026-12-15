@@ -54,6 +54,30 @@ class UpdateInfo:
     current_version: str
 
 
+def is_installed_onedir() -> bool:
+    """Return True if running from a frozen --onedir installation (has sibling _internal directory)."""
+    if sys.platform != "win32" or not bool(getattr(sys, "frozen", False)):
+        return False
+    exe_dir = Path(sys.executable).resolve().parent
+    return (exe_dir / "_internal").is_dir() or (exe_dir / "unins000.exe").is_file()
+
+
+def select_exe_asset_url(assets: list, fallback_url: str, prefer_installer: Optional[bool] = None) -> str:
+    """Pick the matching .exe release asset (Setup installer vs portable onefile)."""
+    want_setup = is_installed_onedir() if prefer_installer is None else prefer_installer
+    exe_assets = [a for a in assets if a.get("name", "").lower().endswith(".exe")]
+    if want_setup:
+        for a in exe_assets:
+            if "setup" in a.get("name", "").lower():
+                return a.get("browser_download_url", fallback_url)
+        return fallback_url
+    for a in exe_assets:
+        name_low = a.get("name", "").lower()
+        if "setup" not in name_low:
+            return a.get("browser_download_url", fallback_url)
+    return fallback_url
+
+
 def check_github_for_updates(timeout: int = 4) -> Optional[UpdateInfo]:
     """Query GitHub API to check for a newer release."""
     try:
@@ -69,13 +93,9 @@ def check_github_for_updates(timeout: int = 4) -> Optional[UpdateInfo]:
         body = data.get("body", "")
         html_url = data.get("html_url", RELEASE_PAGE_URL)
 
-        # Find direct asset download URL if available, fallback to html_url
-        download_url = html_url
+        # Find direct asset download URL matching installation type (Setup vs Portable)
         assets = data.get("assets", [])
-        for a in assets:
-            if a.get("name", "").endswith(".exe"):
-                download_url = a.get("browser_download_url", html_url)
-                break
+        download_url = select_exe_asset_url(assets, html_url)
 
         latest_tuple = parse_version(tag)
         current_tuple = parse_version(__version__)
@@ -265,10 +285,18 @@ def _build_updater_batch_script(target_exe: Path, new_exe_path: Path, pid: int) 
 def apply_windows_self_update(
     new_exe_path: Path, target_exe: Optional[Path] = None
 ) -> bool:
-    """Spawn a detached hidden batch helper to replace the running exe and relaunch."""
+    """Apply update: launch installer directly for installed builds, or replace portable EXE via batch."""
+    resolved_new = new_exe_path.resolve()
+    if is_installed_onedir() or "setup" in resolved_new.name.lower():
+        try:
+            os.startfile(str(resolved_new))
+        except OSError:
+            subprocess.Popen([str(resolved_new)], close_fds=True)
+        return True
+
     target = (target_exe or Path(sys.executable)).resolve()
     bat_path = Path(tempfile.gettempdir()) / f"mediaviewer_updater_{os.getpid()}.bat"
-    script_content = _build_updater_batch_script(target, new_exe_path.resolve(), os.getpid())
+    script_content = _build_updater_batch_script(target, resolved_new, os.getpid())
     bat_path.write_text(script_content, encoding="utf-8")
 
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(

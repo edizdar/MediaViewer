@@ -50,6 +50,38 @@ def build_windows():
     print(f"\n[OK] Windows Derlemesi Tamamlandı ({size_mb:.2f} MB)")
     print(f" -> {target_fixed.name}")
     print(f" -> {target_versioned.name}")
+
+    # 4. Hızlı açılan --onedir + Kurulum Paketi (MediaViewer_Setup.exe)
+    onedir_spec = ROOT_DIR / "MediaViewer_onedir.spec"
+    iss_file = ROOT_DIR / "installer" / "MediaViewer.iss"
+    if onedir_spec.exists():
+        res_dir = subprocess.run([sys.executable, "-m", "PyInstaller", "--clean", "-y", str(onedir_spec)], cwd=str(ROOT_DIR))
+        if res_dir.returncode != 0:
+            print("[HATA] Windows --onedir derlemesi başarısız oldu!")
+            return False
+        if iss_file.exists():
+            import os
+            import re
+            iss_text = iss_file.read_text(encoding="utf-8")
+            iss_updated = re.sub(r'#define MyAppVersion "[^"]*"', f'#define MyAppVersion "{__version__}"', iss_text)
+            if iss_updated != iss_text:
+                iss_file.write_text(iss_updated, encoding="utf-8")
+            iscc_cands = [
+                Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
+                Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+                Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+            ]
+            iscc = next((p for p in iscc_cands if p.is_file()), None)
+            if iscc:
+                res_iss = subprocess.run([str(iscc), str(iss_file)], cwd=str(ROOT_DIR))
+                if res_iss.returncode == 0 and (ROOT_DIR / "MediaViewer_Setup.exe").is_file():
+                    shutil.copy2(ROOT_DIR / "MediaViewer_Setup.exe", ROOT_DIR / f"MediaViewer_v{__version__}_Setup.exe")
+                    shutil.copy2(ROOT_DIR / "MediaViewer_Setup.exe", versions_dir / f"MediaViewer_v{__version__}_Setup.exe")
+                    setup_mb = (ROOT_DIR / "MediaViewer_Setup.exe").stat().st_size / (1024 * 1024)
+                    print(f"[OK] Kurulum Paketi Hazır ({setup_mb:.2f} MB) -> MediaViewer_Setup.exe")
+                else:
+                    print("[HATA] Inno Setup derlemesi başarısız oldu!")
+                    return False
     return True
 
 def build_android():
@@ -141,6 +173,8 @@ def main():
             print(f" - MediaViewer_v{__version__}.apk")
     else:
         print("BİR VEYA DAHA FAZLA DERLEME HATA VERDİ!")
+        print("=" * 60)
+        sys.exit(1)
     print("=" * 60)
 
 if __name__ == "__main__":
