@@ -9,11 +9,16 @@ import os
 import sys
 from pathlib import Path
 
-# Configure Qt Multimedia FFmpeg backend (exact v1.1.0 configuration):
-# Directly decodes all modern formats (HEVC/H.265, H.264, VP9, AV1, MKV, MP4, AVI, MOV)
-# with hardware acceleration (D3D11VA, DXVA2) and seamless CPU fallback ('none').
+# Configure Qt Multimedia FFmpeg backend:
+# Directly decodes all modern formats (HEVC/H.265, H.264, VP9, AV1, MKV, MP4, AVI, MOV, 3GPP, OGG, M4A)
+# with platform-appropriate hardware acceleration and seamless CPU fallback ('none').
 os.environ["QT_MEDIA_BACKEND"] = "ffmpeg"
-os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] = "d3d11va,dxva2,none"
+if sys.platform == "win32":
+    os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] = "d3d11va,dxva2,none"
+elif sys.platform == "darwin":
+    os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] = "videotoolbox,none"
+else:
+    os.environ["QT_FFMPEG_DECODING_HW_DEVICE_TYPES"] = "vaapi,vdpau,cuda,none"
 
 # Windows Taskbar AppUserModelID: Ensures taskbar displays application logo instead of generic window icon
 if sys.platform == "win32":

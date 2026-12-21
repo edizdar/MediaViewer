@@ -388,9 +388,28 @@ class MainWindow(QMainWindow):
             elif key == Qt.Key.Key_Space:
                 if in_video:
                     self._video_player.play_pause()
+                elif (
+                    self._stack.currentIndex() == 1
+                    and self._image_viewer.is_animated
+                ):
+                    self._image_viewer.toggle_animation()
                 else:
                     self._on_nav_next()
                 return True
+
+            elif key == Qt.Key.Key_Comma:
+                if self._stack.currentIndex() == 1 and (
+                    self._image_viewer.is_animated or self._image_viewer.is_multipage
+                ):
+                    self._image_viewer.step_frame(-1)
+                    return True
+
+            elif key == Qt.Key.Key_Period:
+                if self._stack.currentIndex() == 1 and (
+                    self._image_viewer.is_animated or self._image_viewer.is_multipage
+                ):
+                    self._image_viewer.step_frame(1)
+                    return True
 
             elif key == Qt.Key.Key_Escape:
                 if self._image_viewer.is_cropping:
@@ -700,8 +719,8 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.warning(
                 self,
-                "Desteklenmeyen Format",
-                f"Bu dosya formatı desteklenmiyor:\n{path.suffix}",
+                loc("unsupported_format_title"),
+                loc("unsupported_format_msg").format(path.suffix),
             )
             return
 
@@ -710,7 +729,11 @@ class MainWindow(QMainWindow):
     def _show_image(self, path: Path) -> None:
         success = self._image_viewer.load_image(path)
         if not success:
-            QMessageBox.warning(self, "Hata", f"Fotoğraf yüklenemedi:\n{path}")
+            QMessageBox.warning(
+                self,
+                loc("error_title"),
+                loc("image_load_failed").format(path),
+            )
             return
 
         self._stack.setCurrentIndex(1)
@@ -736,11 +759,11 @@ class MainWindow(QMainWindow):
             self._video_player.apply_adjustments(0, 0, 1.0)
 
     def _on_playback_error(self, err_msg: str) -> None:
-        """Handle video playback error."""
+        """Handle video/audio playback error."""
         QMessageBox.warning(
             self,
-            "Video Oynatma Hatası",
-            f"Video oynatılamadı:\n{err_msg}",
+            loc("video_error_title"),
+            loc("video_error_msg").format(err_msg),
         )
 
     def _on_image_loaded(self, width: int, height: int) -> None:
@@ -955,6 +978,10 @@ class MainWindow(QMainWindow):
             self._welcome.retranslate_ui()
         if hasattr(self, "_adjustments_panel") and hasattr(self._adjustments_panel, "retranslate_ui"):
             self._adjustments_panel.retranslate_ui()
+        if hasattr(self, "_image_viewer") and hasattr(self._image_viewer, "retranslate_ui"):
+            self._image_viewer.retranslate_ui()
+        if hasattr(self, "_video_player") and hasattr(self._video_player, "retranslate_ui"):
+            self._video_player.retranslate_ui()
         if self._file_manager.current_file is None:
             self.setWindowTitle(APP_TITLE)
         else:

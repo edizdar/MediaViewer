@@ -8,22 +8,36 @@ CONFIG_FILE = Path.home() / ".mediaviewer_config.json"
 
 
 def detect_system_language() -> str:
-    """Detect Windows system language. Returns 'tr' if Turkish, else 'en'."""
-    # 1. Direct Windows Win32 API check via ctypes
-    try:
-        import ctypes
-        lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-        # Primary language ID is lower 10 bits: 0x1F is LANG_TURKISH
-        if (lang_id & 0x3FF) == 0x1F:
-            return "tr"
-        return "en"
-    except Exception:
-        pass
+    """Detect system language (Windows/Linux/macOS). Returns 'tr' if Turkish, else 'en'."""
+    import os
+    import sys
 
-    # 2. Python locale fallback
+    # 1. Direct Windows Win32 API check via ctypes
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            # Primary language ID is lower 10 bits: 0x1F is LANG_TURKISH
+            if (lang_id & 0x3FF) == 0x1F:
+                return "tr"
+            return "en"
+        except Exception:
+            pass
+    else:
+        # 2. POSIX / Linux / macOS environment variables
+        for env_key in ("LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"):
+            val = os.environ.get(env_key, "").strip().lower()
+            if val:
+                first = val.split(":")[0]
+                if first.startswith("tr"):
+                    return "tr"
+                if first not in ("c", "posix", "c.utf-8", "c.utf8"):
+                    return "en"
+
+    # 3. Python locale fallback
     try:
         import locale
-        loc_val = locale.getdefaultlocale()
+        loc_val = locale.getlocale()
         if loc_val and loc_val[0] and loc_val[0].lower().startswith("tr"):
             return "tr"
     except Exception:
@@ -111,6 +125,25 @@ STRINGS = {
         "mode_tip": "Çalışma Modunu Değiştir (Basit Görüntüleme / Gelişmiş Düzenleme)",
         "toast_mode_simple": "Basit Görüntüleme Modu aktif (Düzenleme araçları gizlendi)",
         "toast_mode_advanced": "Gelişmiş Düzenleme Modu aktif (Tüm araçlar açık)",
+        "filter_all_media": "Tüm Medya Dosyaları",
+        "filter_images": "Fotoğraflar",
+        "filter_videos": "Videolar",
+        "filter_audio": "Ses Dosyaları",
+        "filter_all_files": "Tüm Dosyalar",
+        "unsupported_format_title": "Desteklenmeyen Format",
+        "unsupported_format_msg": "Bu dosya formatı desteklenmiyor:\n{}",
+        "anim_play_tip": "Oynat (Space)",
+        "anim_pause_tip": "Duraklat (Space)",
+        "anim_prev_frame_tip": "Önceki Kare (,)",
+        "anim_next_frame_tip": "Sonraki Kare (.)",
+        "anim_speed_tip": "Animasyon Hızı (tıkla değiştir)",
+        "page_label": "Sayfa {} / {}",
+        "audio_format_label": "Ses Dosyası",
+        "audio_unknown_artist": "Bilinmeyen Sanatçı",
+        "converting_fallback": "⏳ Format uyumlu hale getiriliyor (FFmpeg)...",
+        "fallback_failed": "Uyumlu formata dönüştürülemedi:\n{}",
+        "video_error_title": "Medya Oynatma Hatası",
+        "video_error_msg": "Medya oynatılamadı:\n{}",
     },
     "en": {
         "open_file_btn": "📁  Open File",
@@ -190,6 +223,25 @@ STRINGS = {
         "mode_tip": "Toggle Display Mode (Simple Viewer / Advanced Editor)",
         "toast_mode_simple": "Simple Viewing Mode active (Editing tools hidden)",
         "toast_mode_advanced": "Advanced Editing Mode active (All tools visible)",
+        "filter_all_media": "All Media Files",
+        "filter_images": "Images",
+        "filter_videos": "Videos",
+        "filter_audio": "Audio Files",
+        "filter_all_files": "All Files",
+        "unsupported_format_title": "Unsupported Format",
+        "unsupported_format_msg": "This file format is not supported:\n{}",
+        "anim_play_tip": "Play (Space)",
+        "anim_pause_tip": "Pause (Space)",
+        "anim_prev_frame_tip": "Previous Frame (,)",
+        "anim_next_frame_tip": "Next Frame (.)",
+        "anim_speed_tip": "Animation Speed (click to cycle)",
+        "page_label": "Page {} / {}",
+        "audio_format_label": "Audio File",
+        "audio_unknown_artist": "Unknown Artist",
+        "converting_fallback": "⏳ Converting to compatible format (FFmpeg)...",
+        "fallback_failed": "Could not convert to compatible format:\n{}",
+        "video_error_title": "Media Playback Error",
+        "video_error_msg": "Could not play media:\n{}",
     }
 }
 

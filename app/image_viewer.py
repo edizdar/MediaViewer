@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, QRectF
+from PySide6.QtCore import Qt, Signal, QRectF, QTimer
 from PySide6.QtGui import (
     QPixmap, QWheelEvent, QMouseEvent, QTransform, QImage, QPainter,
 )
@@ -11,9 +11,15 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QGraphicsScene,
     QGraphicsPixmapItem,
+    QFrame,
+    QHBoxLayout,
+    QPushButton,
+    QLabel,
 )
 
 from app.image_crop import CropOverlayItem, CropHUD
+from app.image_loader import load_media_image
+from app.localization import loc
 
 
 class ImageViewer(QGraphicsView):
@@ -35,6 +41,7 @@ class ImageViewer(QGraphicsView):
     ZOOM_MIN = 0.05  # 5%
     ZOOM_MAX = 50.0  # 5000%
     ZOOM_STEP = 1.15  # 15% per wheel step
+    ANIM_SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0, 4.0)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -51,6 +58,65 @@ class ImageViewer(QGraphicsView):
         self._fit_mode: bool = True  # Start in fit-to-window mode
         self._crop_item: Optional[CropOverlayItem] = None
         self._crop_hud: Optional[CropHUD] = None
+
+        # Animation / multi-page state
+        self._frames: list[QImage] = []
+        self._durations_ms: list[int] = []
+        self._frame_index: int = 0
+        self._is_animated: bool = False
+        self._is_multipage: bool = False
+        self._anim_playing: bool = False
+        self._anim_speed: float = 1.0
+        self._adj_params: tuple[int, int, float, int] = (0, 0, 1.0, 0)
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setSingleShot(True)
+        self._anim_timer.timeout.connect(self._advance_frame)
+
+        # Floating animation / multi-page pill control bar
+        self._anim_bar = QFrame(self)
+        self._anim_bar.setObjectName("animControlBar")
+        self._anim_bar.setStyleSheet(
+            "QFrame#animControlBar {"
+            "  background-color: rgba(24, 24, 37, 0.88);"
+            "  border: 1px solid rgba(137, 180, 250, 0.35);"
+            "  border-radius: 16px;"
+            "}"
+            "QPushButton {"
+            "  background: transparent; color: #cdd6f4; border: none;"
+            "  font-size: 13px; padding: 4px 8px; border-radius: 8px;"
+            "}"
+            "QPushButton:hover { background-color: rgba(137, 180, 250, 0.22); }"
+            "QLabel { color: #cdd6f4; font-size: 12px; font-weight: bold; padding: 0 6px; }"
+        )
+        bar_layout = QHBoxLayout(self._anim_bar)
+        bar_layout.setContentsMargins(8, 3, 8, 3)
+        bar_layout.setSpacing(2)
+
+        self._anim_prev_btn = QPushButton("⏮")
+        self._anim_prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._anim_prev_btn.clicked.connect(lambda: self.step_frame(-1))
+        bar_layout.addWidget(self._anim_prev_btn)
+
+        self._anim_play_btn = QPushButton("⏸")
+        self._anim_play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._anim_play_btn.clicked.connect(self.toggle_animation)
+        bar_layout.addWidget(self._anim_play_btn)
+
+        self._anim_next_btn = QPushButton("⏭")
+        self._anim_next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._anim_next_btn.clicked.connect(lambda: self.step_frame(1))
+        bar_layout.addWidget(self._anim_next_btn)
+
+        self._anim_counter = QLabel("1 / 1")
+        bar_layout.addWidget(self._anim_counter)
+
+        self._anim_speed_btn = QPushButton("1.0x")
+        self._anim_speed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._anim_speed_btn.clicked.connect(self._cycle_animation_speed)
+        bar_layout.addWidget(self._anim_speed_btn)
+
+        self._anim_bar.hide()
+        self.retranslate_ui()
 
         # View configuration
         self.setRenderHints(
@@ -71,17 +137,31 @@ class ImageViewer(QGraphicsView):
         self.viewport().setMouseTracking(True)
 
     def load_image(self, path: str | Path) -> bool:
-        """Load and display an image from the given path. Returns True on success."""
+        """Load and display a static, animated, or multi-page image. Returns True on success."""
         self.cancel_crop()
-        path = Path(path)
+        self._anim_timer.stop()
+        self._frames = []
+        self._durations_ms = []
+        self._frame_index = 0
+        self._is_animated = False
+        self._is_multipage = False
+        self._anim_playing = False
+        self._adj_params = (0, 0, 1.0, 0)
+        self._anim_bar.hide()
 
-        # Load image
-        image = QImage(str(path))
-        if image.isNull():
+        path = Path(path)
+        loaded = load_media_image(path)
+        if loaded is None or not loaded.frames:
             return False
 
-        # Store original for color adjustments
-        self._original_image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        self._frames = loaded.frames
+        self._durations_ms = loaded.durations_ms
+        self._is_animated = loaded.is_animated and len(self._frames) > 1
+        self._is_multipage = loaded.is_multipage and len(self._frames) > 1
+        self._frame_index = 0
+
+        # Store first frame for color adjustments
+        self._original_image = self._frames[0]
         pixmap = QPixmap.fromImage(self._original_image)
 
         # Clear previous content
@@ -101,17 +181,178 @@ class ImageViewer(QGraphicsView):
         self._fit_mode = True
         self.fit_to_window()
 
+        # Configure floating bar for animated or multi-page images
+        if self._is_animated or self._is_multipage:
+            self._anim_play_btn.setVisible(self._is_animated)
+            self._anim_speed_btn.setVisible(self._is_animated)
+            self._anim_prev_btn.setText("⏮" if self._is_animated else "◀")
+            self._anim_next_btn.setText("⏭" if self._is_animated else "▶")
+            self._anim_speed_btn.setText(self._format_anim_speed(self._anim_speed))
+            self._update_anim_counter()
+            self._update_anim_bar_pos()
+            self._anim_bar.show()
+            self._anim_bar.raise_()
+
+            if self._is_animated:
+                self._anim_playing = True
+                self._anim_play_btn.setText("⏸")
+                self._anim_play_btn.setToolTip(loc("anim_pause_tip"))
+                self._schedule_next_frame()
+        else:
+            self._anim_bar.hide()
+
         self.image_loaded.emit(pixmap.width(), pixmap.height())
         return True
 
     def clear(self) -> None:
-        """Clear the current image."""
+        """Clear the current image and stop any animation."""
         self.cancel_crop()
+        self._anim_timer.stop()
+        self._frames = []
+        self._durations_ms = []
+        self._frame_index = 0
+        self._is_animated = False
+        self._is_multipage = False
+        self._anim_playing = False
+        self._adj_params = (0, 0, 1.0, 0)
+        self._anim_bar.hide()
         self._scene.clear()
         self._pixmap_item = None
         self._original_image = None
         self._zoom_factor = 1.0
         self._rotation = 0
+
+    # ── Animation & Multi-Page API ──────────────────────────────────────
+
+    @property
+    def is_animated(self) -> bool:
+        """Return True if the currently displayed image is animated."""
+        return self._is_animated and len(self._frames) > 1
+
+    @property
+    def is_multipage(self) -> bool:
+        """Return True if the currently displayed image is multi-page (e.g. TIFF)."""
+        return self._is_multipage and len(self._frames) > 1
+
+    @property
+    def frame_count(self) -> int:
+        """Return total loaded frames or pages."""
+        return len(self._frames)
+
+    @property
+    def current_frame_index(self) -> int:
+        """Return current 0-based frame or page index."""
+        return self._frame_index
+
+    @property
+    def is_animation_playing(self) -> bool:
+        """Return True if animation timer is actively playing."""
+        return self._is_animated and self._anim_playing
+
+    @staticmethod
+    def _format_anim_speed(speed: float) -> str:
+        if speed == int(speed):
+            return f"{speed:.1f}x"
+        return f"{speed:g}x"
+
+    def _schedule_next_frame(self) -> None:
+        if not self._is_animated or not self._anim_playing or len(self._frames) <= 1:
+            return
+        dur = self._durations_ms[self._frame_index] if self._frame_index < len(self._durations_ms) else 100
+        interval = max(16, int(dur / max(0.1, self._anim_speed)))
+        self._anim_timer.start(interval)
+
+    def _advance_frame(self) -> None:
+        if not self._is_animated or not self._anim_playing or len(self._frames) <= 1:
+            return
+        next_idx = (self._frame_index + 1) % len(self._frames)
+        self._show_frame(next_idx)
+        self._schedule_next_frame()
+
+    def _show_frame(self, index: int) -> None:
+        if not self._frames or self._pixmap_item is None:
+            return
+        prev_rect = self._scene.sceneRect()
+        index = index % len(self._frames)
+        self._frame_index = index
+        self._original_image = self._frames[index]
+        new_rect = QRectF(self._original_image.rect())
+        b, c, g, s = self._adj_params
+        if b != 0 or c != 0 or abs(g - 1.0) >= 0.01 or s != 0:
+            self.apply_adjustments(b, c, g, s)
+            self._scene.setSceneRect(new_rect)
+        else:
+            self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
+            self._scene.setSceneRect(new_rect)
+        if self._fit_mode and new_rect.size() != prev_rect.size():
+            self.fit_to_window()
+        self._update_anim_counter()
+
+    def _update_anim_counter(self) -> None:
+        total = len(self._frames)
+        if self._is_multipage:
+            self._anim_counter.setText(loc("page_label").format(self._frame_index + 1, total))
+        else:
+            self._anim_counter.setText(f"{self._frame_index + 1} / {total}")
+        self._update_anim_bar_pos()
+
+    def _update_anim_bar_pos(self) -> None:
+        if self._anim_bar is not None:
+            self._anim_bar.adjustSize()
+            w = self._anim_bar.width()
+            h = self._anim_bar.height()
+            x = max(10, (self.width() - w) // 2)
+            y = max(10, self.height() - h - 18)
+            self._anim_bar.move(x, y)
+
+    def toggle_animation(self) -> None:
+        """Play or pause animated image playback."""
+        if not self._is_animated or len(self._frames) <= 1:
+            return
+        self._anim_playing = not self._anim_playing
+        if self._anim_playing:
+            self._anim_play_btn.setText("⏸")
+            self._anim_play_btn.setToolTip(loc("anim_pause_tip"))
+            self._schedule_next_frame()
+        else:
+            self._anim_timer.stop()
+            self._anim_play_btn.setText("▶")
+            self._anim_play_btn.setToolTip(loc("anim_play_tip"))
+
+    def step_frame(self, delta: int) -> None:
+        """Step forward or backward by delta frames/pages (pauses animation)."""
+        if len(self._frames) <= 1:
+            return
+        if self._is_animated and self._anim_playing:
+            self._anim_playing = False
+            self._anim_timer.stop()
+            self._anim_play_btn.setText("▶")
+            self._anim_play_btn.setToolTip(loc("anim_play_tip"))
+        self._show_frame(self._frame_index + delta)
+
+    def set_animation_speed(self, speed: float) -> None:
+        """Set animation playback speed multiplier."""
+        self._anim_speed = max(0.25, min(4.0, float(speed)))
+        self._anim_speed_btn.setText(self._format_anim_speed(self._anim_speed))
+        if self._is_animated and self._anim_playing:
+            self._schedule_next_frame()
+
+    def _cycle_animation_speed(self) -> None:
+        cur = self._anim_speed
+        for s in self.ANIM_SPEEDS:
+            if s > cur + 0.01:
+                self.set_animation_speed(s)
+                return
+        self.set_animation_speed(self.ANIM_SPEEDS[0])
+
+    def retranslate_ui(self) -> None:
+        """Refresh animation/multi-page control tooltips and labels for active language."""
+        self._anim_prev_btn.setToolTip(loc("anim_prev_frame_tip"))
+        self._anim_next_btn.setToolTip(loc("anim_next_frame_tip"))
+        self._anim_speed_btn.setToolTip(loc("anim_speed_tip"))
+        self._anim_play_btn.setToolTip(loc("anim_pause_tip") if self._anim_playing else loc("anim_play_tip"))
+        if self._frames:
+            self._update_anim_counter()
 
     def fit_to_window(self) -> None:
         """Scale the image to fit within the viewport while maintaining aspect ratio."""
@@ -304,6 +545,7 @@ class ImageViewer(QGraphicsView):
         if self._fit_mode and self._pixmap_item is not None and not self.is_cropping:
             self.fit_to_window()
         self._update_crop_hud_pos()
+        self._update_anim_bar_pos()
 
     # ── Crop API ────────────────────────────────────────────────────────
 
@@ -320,11 +562,22 @@ class ImageViewer(QGraphicsView):
         if self.is_cropping:
             return
 
-        # If rotated, bake the rotation into original_image first so coordinates match 1:1
+        # Pause animation while cropping so the selected frame stays still
+        if self._is_animated and self._anim_playing:
+            self._anim_playing = False
+            self._anim_timer.stop()
+            self._anim_play_btn.setText("▶")
+            self._anim_play_btn.setToolTip(loc("anim_play_tip"))
+
+        # If rotated, bake the rotation into original_image (and all frames) so coordinates match 1:1
         if self._rotation != 0:
             t = QTransform()
             t.rotate(self._rotation)
-            self._original_image = self._original_image.transformed(t)
+            if self._frames:
+                self._frames = [f.transformed(t) for f in self._frames]
+                self._original_image = self._frames[self._frame_index]
+            else:
+                self._original_image = self._original_image.transformed(t)
             self._rotation = 0
             self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
             self._scene.setSceneRect(QRectF(self._original_image.rect()))
@@ -372,13 +625,31 @@ class ImageViewer(QGraphicsView):
         r = self._crop_item.crop_rect.toRect()
         r = r.intersected(self._original_image.rect())
         if r.width() >= 10 and r.height() >= 10:
+            orig_rect = self._original_image.rect()
             cropped = self._original_image.copy(r)
             self.cancel_crop()
+
+            if len(self._frames) > 1:
+                if all(f.rect() == orig_rect for f in self._frames):
+                    self._frames = [f.copy(r) for f in self._frames]
+                else:
+                    # Mixed-size multi-page document: collapse to cropped page
+                    self._frames = [cropped]
+                    self._durations_ms = [100]
+                    self._frame_index = 0
+                    self._is_animated = False
+                    self._is_multipage = False
+                    self._anim_playing = False
+                    self._anim_bar.hide()
+            elif self._frames:
+                self._frames = [cropped]
 
             self._original_image = cropped
             self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
             self._scene.setSceneRect(QRectF(self._original_image.rect()))
             self.fit_to_window()
+            if self._frames and (self._is_animated or self._is_multipage):
+                self._update_anim_counter()
             self.image_loaded.emit(cropped.width(), cropped.height())
             self.crop_applied.emit()
         else:
@@ -430,6 +701,8 @@ class ImageViewer(QGraphicsView):
         """
         if self._original_image is None or self._pixmap_item is None:
             return
+
+        self._adj_params = (brightness, contrast, gamma, sharpness)
 
         # Fast path — no adjustments
         if (

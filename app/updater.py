@@ -63,7 +63,15 @@ def is_installed_onedir() -> bool:
 
 
 def select_exe_asset_url(assets: list, fallback_url: str, prefer_installer: Optional[bool] = None) -> str:
-    """Pick the matching .exe release asset (Setup installer vs portable onefile)."""
+    """Pick the matching release asset for the current platform (Windows .exe / Linux .AppImage|.deb|.tar.gz)."""
+    if sys.platform.startswith("linux"):
+        for ext in (".appimage", ".deb", ".tar.gz"):
+            for a in assets:
+                name_low = a.get("name", "").lower()
+                if name_low.endswith(ext):
+                    return a.get("browser_download_url", fallback_url)
+        return fallback_url
+
     want_setup = is_installed_onedir() if prefer_installer is None else prefer_installer
     exe_assets = [a for a in assets if a.get("name", "").lower().endswith(".exe")]
     if want_setup:

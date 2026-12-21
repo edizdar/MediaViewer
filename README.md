@@ -2,14 +2,15 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/edizdar/MediaViewer?color=3b82f6&logo=github)](https://github.com/edizdar/MediaViewer/releases/latest)
 [![Platform - Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?logo=windows)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
+[![Platform - Linux](https://img.shields.io/badge/Platform-Linux%20x86__64-fcc624?logo=linux&logoColor=black)](#linux-kurulum--build)
 [![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.5.1-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.5.1)
+[![Version](https://img.shields.io/badge/Version-v1.6.0-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.6.0)
 [![Website](https://img.shields.io/badge/Official%20Website-eroldizdar.tr-blue)](https://www.eroldizdar.tr/p/mediaviewer.html)
 
-**Media Viewer**, hem Windows masaüstü hem de Android için geliştirilmiş; fotoğraflarınızı incelerken aynı zamanda videolarınızı ve ses dosyalarınızı tek bir çatı altında oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.
+**Media Viewer**, Windows, Linux ve Android için geliştirilmiş; fotoğraflarınızı, animasyonlarınızı, videolarınızı ve ses dosyalarınızı tek bir çatı altında açıp oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.
 
-A fast, lightweight, and modern photo, video, and audio viewer for Windows and Android.
+A fast, lightweight, and modern photo, animation, video, and audio viewer for Windows, Linux, and Android.
 
 ---
 
@@ -25,7 +26,9 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 ## ✨ Özellikler / Key Features
 
 ### Türkçe (TR)
-- 🖼️ **Fotoğraf ve Video Bir Arada:** JPG, PNG, GIF, WebP, SVG, BMP ve MP4, MOV, AVI, WebM, MKV formatları tek pencerede.
+- 🖼️ **Geniş Fotoğraf & Animasyon Desteği:** JPG, PNG, APNG, GIF (oynat/duraklat, kare ileri/geri, hız kontrolü), WebP, JXL (JPEG XL), TIFF/TIF (8/16/32-bit, CMYK, çok sayfalı), HEIC/HEIF, AVIF, SVG, BMP, ICO, JP2, PSD, TGA, QOI ve kamera RAW (CR2, NEF, ARW, DNG, ORF, RW2, PEF, SRW, RAF).
+- 🎬 **Video & Ses Formatları:** MP4, MKV, MOV, AVI, WebM, 3GP/3GPP/3G2, WMV, FLV, TS/MTS, OGV ve M4A, OGG, OPUS, MP3, FLAC, WAV, AAC, WMA, AMR, ALAC, AIFF. Ses dosyaları için özel albüm kapağı/parça bilgi kartı ve uyumsuz kodeklerde otomatik FFmpeg yedek dönüştürme.
+- 🐧 **Linux Desteği:** VAAPI/VDPAU/CUDA donanım hızlandırma, `xdg-open`, `.desktop` dosya ilişkilendirmeleri ve `linux/build_linux.sh` / `linux/install.sh` betikleriyle kurulum.
 - 📺 **Android TV Box & Kumanda (D-pad) Desteği:** TV kumandasıyla galeri ve görüntüleyici arasında tam odak gezinmesi, uzun basma (OK basılı tutma / Menü tuşu) ile hızlı silme ve dosya işlemleri menüsü.
 - 📺 **Canlı Ağ Akışları & IPTV (`Ctrl + U`):** RTSP IP güvenlik kameraları, HLS (.m3u8) canlı yayınları ve M3U listelerini açma. 'Birlikte Aç' ile M3U açıldığında tüm kanallar listelenir.
 - 🔴 **Canlı Yayını Kaydetme (`Ctrl + R`):** RTSP ve IPTV yayınlarını doğrudan sıfır kayıpla MP4, TS veya MKV video dosyası olarak bilgisayara kaydetme.
@@ -42,7 +45,9 @@ A fast, lightweight, and modern photo, video, and audio viewer for Windows and A
 - ⚡ **Hızlı Kurulum & Taşınabilir (Setup & Portable):** `<1 sn` soğuk açılışlı Windows kurulum paketi (`MediaViewer_Setup.exe`) ve kurulum gerektirmeyen tek dosya `.exe`.
 
 ### English (EN)
-- 🖼️ **All-In-One Hub:** Supports JPG, PNG, GIF, WebP, SVG, BMP, and MP4, MOV, AVI, WebM, MKV under one roof.
+- 🖼️ **Wide Image & Animation Support:** JPG, PNG, APNG, animated GIF (play/pause, frame step, speed control), animated WebP, JXL (JPEG XL), TIFF/TIF (8/16/32-bit, CMYK, multi-page), HEIC/HEIF, AVIF, SVG, BMP, ICO, JP2, PSD, TGA, QOI, and camera RAW (CR2, NEF, ARW, DNG, ORF, RW2, PEF, SRW, RAF).
+- 🎬 **Video & Audio Formats:** MP4, MKV, MOV, AVI, WebM, 3GP/3GPP/3G2, WMV, FLV, TS/MTS, OGV, and M4A, OGG, OPUS, MP3, FLAC, WAV, AAC, WMA, AMR, ALAC, AIFF. Dedicated audio overlay card with metadata/cover art and automatic FFmpeg fallback transcoding for incompatible codecs.
+- 🐧 **Linux Support:** VAAPI/VDPAU/CUDA hardware decoding, `xdg-open`, `.desktop` MIME associations, and `linux/build_linux.sh` / `linux/install.sh` scripts.
 - 📺 **Android TV Box & Remote (D-pad) Support:** Full remote focus navigation across gallery and viewer toolbars, plus long-press (OK hold / Menu key) quick delete and file actions menu.
 - 📺 **Live Network Streams & IPTV (`Ctrl + U`):** Play RTSP IP cameras, HLS (.m3u8), and M3U playlists with Low-Latency and Balanced buffer modes.
 - 🔴 **Live Stream Recording (`Ctrl + R`):** Capture and record live RTSP and M3U streams directly into lossless MP4, TS, or MKV videos.
@@ -109,3 +114,13 @@ This project is licensed under the **MIT License**. See [LICENSE](LICENSE) for d
 - **Web Sitesi / Website:** [https://www.eroldizdar.tr](https://www.eroldizdar.tr)
 - **Proje Sayfası / Project Page:** [https://www.eroldizdar.tr/p/mediaviewer.html](https://www.eroldizdar.tr/p/mediaviewer.html)
 - **GitHub:** [@edizdar](https://github.com/edizdar)
+
+---
+
+## Linux Kurulum / Build
+
+```bash
+chmod +x linux/build_linux.sh linux/install.sh
+./linux/build_linux.sh   # Generates dist/release/*.tar.gz (and .deb if dpkg-deb exists)
+./linux/install.sh       # Installs to ~/.local/share/mediaviewer with .desktop MIME associations
+```

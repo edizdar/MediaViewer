@@ -11,8 +11,8 @@ android {
     applicationId = "com.eroldizdar.mediaviewer"
     minSdk = 24
     targetSdk = 36
-    versionCode = 25
-    versionName = "1.5.1"
+    versionCode = 26
+    versionName = "1.6.0"
   }
 
   signingConfigs {
@@ -115,10 +115,11 @@ dependencies {
   // FFmpeg software audio decoder (AC3, E-AC3, DTS, TrueHD, MP2, etc.) for devices lacking hardware audio decoders
   implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
 
-  // Coil (Async image/video/gif loading for Jetpack Compose)
+  // Coil (Async image/video/gif/svg loading for Jetpack Compose)
   implementation(libs.coil.compose)
   implementation(libs.coil.video)
   implementation(libs.coil.gif)
+  implementation(libs.coil.svg)
 
   // Google Mobile Ads (AdMob)
   implementation(libs.play.services.ads)

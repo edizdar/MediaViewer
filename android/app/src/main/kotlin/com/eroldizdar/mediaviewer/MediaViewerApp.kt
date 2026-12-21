@@ -8,9 +8,11 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
+import coil.decode.SvgDecoder
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.eroldizdar.mediaviewer.util.TiffDecoder
 import com.google.android.gms.ads.MobileAds
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -34,6 +36,8 @@ class MediaViewerApp : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .components {
                 add(VideoFrameDecoder.Factory())
+                add(SvgDecoder.Factory())
+                add(TiffDecoder.Factory())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     add(ImageDecoderDecoder.Factory())
                 } else {

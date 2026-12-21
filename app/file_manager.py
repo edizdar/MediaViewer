@@ -9,24 +9,31 @@ class FileManager:
 
     IMAGE_EXTENSIONS = {
         ".jpg", ".jpeg", ".jfif", ".pjpeg", ".pjp",
-        ".png", ".bmp", ".gif", ".webp",
-        ".tiff", ".tif", ".ico", ".svg",
-        ".heic", ".heif", ".avif",
+        ".png", ".apng", ".bmp", ".gif", ".webp",
+        ".tiff", ".tif", ".ico", ".svg", ".svgz",
+        ".jxl", ".heic", ".heif", ".avif",
+        ".jp2", ".j2k", ".tga", ".psd", ".qoi", ".dds",
+        ".ppm", ".pgm", ".pbm", ".pnm", ".xbm", ".xpm",
         ".raw", ".cr2", ".nef", ".arw", ".dng",
+        ".orf", ".rw2", ".pef", ".srw", ".raf",
     }
 
     VIDEO_EXTENSIONS = {
         ".mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".flv",
-        ".webm", ".mpg", ".mpeg", ".m2v", ".3gp", ".3g2",
-        ".mts", ".m2ts", ".m2t", ".ts", ".vob", ".ogv",
+        ".webm", ".mpg", ".mpeg", ".mpe", ".m2v", ".mpv",
+        ".3gp", ".3g2", ".3gpp", ".3gpp2",
+        ".mts", ".m2ts", ".m2t", ".ts", ".vob", ".ogv", ".ogm",
         ".asf", ".f4v", ".rm", ".rmvb", ".divx", ".xvid",
-        ".wm", ".wmp", ".amv", ".yuv", ".m3u", ".m3u8",
+        ".wm", ".wmp", ".amv", ".yuv", ".mxf", ".wtv",
+        ".m3u", ".m3u8",
     }
 
     AUDIO_EXTENSIONS = {
-        ".wma", ".mp3", ".wav", ".m4a", ".aac", ".flac",
-        ".ogg", ".oga", ".opus", ".alac", ".aiff", ".aif",
-        ".mid", ".midi", ".amr", ".ac3", ".ape",
+        ".wma", ".mp3", ".mp2", ".wav", ".m4a", ".m4b", ".m4r",
+        ".aac", ".flac", ".ogg", ".oga", ".opus", ".spx",
+        ".alac", ".aiff", ".aif", ".caf", ".wv", ".mpc",
+        ".dsf", ".tta", ".dts", ".eac3", ".mid", ".midi",
+        ".amr", ".ac3", ".ape", ".mka", ".3ga",
     }
 
     ALL_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
@@ -148,27 +155,31 @@ class FileManager:
 
     @staticmethod
     def get_file_filter() -> str:
-        """Return a file dialog filter string for supported formats."""
+        """Return a localized file dialog filter string for supported formats."""
+        from app.localization import loc
+
         img_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.IMAGE_EXTENSIONS))
         vid_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.VIDEO_EXTENSIONS))
         aud_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.AUDIO_EXTENSIONS))
         all_exts = f"{img_exts} {vid_exts} {aud_exts}"
 
         return (
-            f"Tüm Medya Dosyaları ({all_exts});;"
-            f"Fotoğraflar ({img_exts});;"
-            f"Videolar ({vid_exts});;"
-            f"Ses Dosyaları ({aud_exts});;"
-            f"Tüm Dosyalar (*)"
+            f"{loc('filter_all_media')} ({all_exts});;"
+            f"{loc('filter_images')} ({img_exts});;"
+            f"{loc('filter_videos')} ({vid_exts});;"
+            f"{loc('filter_audio')} ({aud_exts});;"
+            f"{loc('filter_all_files')} (*)"
         )
 
     def get_file_size_str(self, path: Optional[Path] = None) -> str:
         """Return human-readable file size."""
         p = path or self.current_file
-        if p is None or not p.exists():
+        if p is None:
             return ""
-
-        size = p.stat().st_size
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return ""
         for unit in ("B", "KB", "MB", "GB"):
             if size < 1024:
                 return f"{size:.1f} {unit}" if unit != "B" else f"{size} {unit}"

@@ -74,6 +74,40 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+            </intent-filter>
+
+            <!-- Explicit MIME & path filters for JXL, TIFF, AVIF, HEIF, SVG, 3GPP -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="image/jxl" />
+                <data android:mimeType="image/tiff" />
+                <data android:mimeType="image/avif" />
+                <data android:mimeType="image/heif" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="video/3gpp" />
+                <data android:mimeType="video/3gpp2" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/ogg" />
+                <data android:mimeType="audio/opus" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.jxl" />
+                <data android:pathPattern=".*\\.JXL" />
+                <data android:pathPattern=".*\\.tif" />
+                <data android:pathPattern=".*\\.TIF" />
+                <data android:pathPattern=".*\\.tiff" />
+                <data android:pathPattern=".*\\.TIFF" />
+                <data android:pathPattern=".*\\.3gpp" />
+                <data android:pathPattern=".*\\.3GPP" />
             </intent-filter>
 
             <!-- Open M3U & M3U8 playlists directly from file managers / other apps -->

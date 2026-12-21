@@ -1,19 +1,40 @@
 # -*- mode: python ; coding: utf-8 -*-
 import sys
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_all
 
 sys.path.insert(0, str(Path('.').resolve()))
 from app import __version__
 
 all_datas = [('assets', 'assets')]
+all_binaries = []
+all_hiddenimports = [
+    'PySide6.QtMultimedia',
+    'PySide6.QtMultimediaWidgets',
+    'numpy',
+    'cv2',
+    'PIL',
+    'app.image_loader',
+    'app.stream_recorder',
+    'app.photo_editor_dialog',
+    'send2trash',
+]
+
+for pkg in ('pillow_jxl', 'pillow_heif', 'rawpy'):
+    try:
+        d, b, h = collect_all(pkg)
+        all_datas += d
+        all_binaries += b
+        all_hiddenimports += h
+    except Exception:
+        all_hiddenimports.append(pkg)
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=all_binaries,
     datas=all_datas,
-    hiddenimports=['PySide6.QtMultimedia', 'PySide6.QtMultimediaWidgets', 'numpy', 'cv2', 'app.stream_recorder', 'app.photo_editor_dialog', 'send2trash'],
+    hiddenimports=list(dict.fromkeys(all_hiddenimports)),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

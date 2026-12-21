@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Media Viewer
+Comment=Photo, animated image, video, audio and IPTV viewer
+Comment[tr]=Fotoğraf, animasyon, video, ses ve IPTV görüntüleyici
+Exec=mediaviewer %f
+Icon=mediaviewer
+Terminal=false
+Type=Application
+Categories=AudioVideo;Graphics;Viewer;Player;
+StartupWMClass=Media Viewer
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/tiff;image/jxl;image/avif;image/heic;image/heif;image/svg+xml;image/x-icon;image/apng;video/mp4;video/x-matroska;video/quicktime;video/x-msvideo;video/webm;video/3gpp;video/3gpp2;video/ogg;video/mpeg;video/x-ms-wmv;video/x-flv;video/mp2t;audio/mpeg;audio/mp4;audio/x-m4a;audio/ogg;application/ogg;audio/opus;audio/flac;audio/wav;audio/aac;audio/x-ms-wma;audio/amr;audio/x-mpegurl;application/x-mpegurl;application/vnd.apple.mpegurl;

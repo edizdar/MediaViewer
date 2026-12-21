@@ -1,10 +1,10 @@
 {
-  "version": "1.5.1",
-  "tag_name": "v1.5.1",
-  "release_name": "Media Viewer v1.5.1",
-  "changelog": "• Android açılış kilitlenmesi (AdMob/WebView deadlock) kalıcı olarak çözüldü\n• TV kumandasıyla yukarı çıkarken en üst sıranın başlık altında kalma sorunu giderildi\n• Android 14+ cihazlar için seçili medya erişim izni (READ_MEDIA_VISUAL_USER_SELECTED) eklendi\n• Tekli ve toplu Seç / Tümünü Seç / Kopyala / Taşı / Sil özellikleri ve hedef klasör seçici eklendi",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.1/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.1/MediaViewer_v1.5.1.exe",
-  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.5.1/MediaViewer_Setup.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.5.1"
+  "version": "1.6.0",
+  "tag_name": "v1.6.0",
+  "release_name": "Media Viewer v1.6.0",
+  "changelog": "• Yeni format desteği: JXL (JPEG XL), TIFF/TIF (8/16/32-bit, LZW, CMYK, çok sayfalı), HEIC/HEIF, AVIF, APNG, SVG, kamera RAW ve 3GPP/3GPP2\n• Animasyon oynatma motoru: GIF, WebP ve APNG için oynat/duraklat (Space), kare/sayfa ileri-geri (, / .), 0.25x–4x hız kontrolü ve döndürme/kırpma desteği\n• Ses oynatıcı kartı (.m4a, .ogg, .opus, .mp3, .flac vb.) ve uyumsuz kodeklerde otomatik FFmpeg yedek dönüştürme\n• Linux desteği: VAAPI/VDPAU/CUDA donanım hızlandırma, xdg-open, MediaViewer_linux.spec, mediaviewer.desktop, build_linux.sh ve install.sh\n• Android geliştirmeleri: saf Kotlin TiffDecoder, coil-svg, JXL/TIFF/3GPP/OGG/M4A intent filtreleri, animasyonlu görsellerde crossfade kapatma ve MediaStore.Files ek taraması",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer_v1.6.0.exe",
+  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer_Setup.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.0"
 }

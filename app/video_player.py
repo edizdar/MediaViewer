@@ -1,12 +1,15 @@
 """Video player widget with zoom, keyboard pan, and playback controls."""
 
+import subprocess
+import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal, QUrl, Slot, QSizeF, QPoint, QEvent, QTimer, QRectF
-from PySide6.QtGui import QMouseEvent, QWheelEvent, QPainter, QColor, QDesktopServices, QImage, QCursor
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoFrame, QMediaDevices
+from PySide6.QtCore import Qt, Signal, QUrl, Slot, QSizeF, QPoint, QEvent, QTimer, QRectF, QThread
+from PySide6.QtGui import QMouseEvent, QWheelEvent, QPainter, QColor, QDesktopServices, QImage, QCursor, QPixmap
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoFrame, QMediaDevices, QMediaMetaData
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
     QWidget,
@@ -25,9 +28,191 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from app.video_trim import TrimSlider, VideoTrimPanel
+from app.file_manager import FileManager
+from app.localization import loc
+from app.video_trim import TrimSlider, VideoTrimPanel, get_ffmpeg_executable
 from app.image_crop import CropOverlayItem
 from app.stream_recorder import StreamRecorder
+
+
+def _open_in_file_manager(folder: Path) -> None:
+    """Open a folder in the native file manager on Windows, Linux, or macOS."""
+    import os
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+    except Exception:
+        pass
+
+
+class _FFmpegFallbackWorker(QThread):
+    """Transcode an incompatible media file to a temp WAV/MP4 for playback."""
+
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, src: Path, is_audio: bool, out_path: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._src = src
+        self._is_audio = is_audio
+        self._out_path = out_path
+        self._cancelled = False
+        self._proc: Optional[subprocess.Popen] = None
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def run(self) -> None:
+        if self._cancelled:
+            return
+        ffmpeg = get_ffmpeg_executable()
+        if not ffmpeg:
+            self.failed.emit("FFmpeg not found")
+            return
+        if self._is_audio:
+            cmd = [
+                ffmpeg, "-y", "-i", str(self._src),
+                "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
+                str(self._out_path),
+            ]
+        else:
+            cmd = [
+                ffmpeg, "-y", "-i", str(self._src),
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",
+                str(self._out_path),
+            ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        try:
+            if self._cancelled:
+                return
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=creationflags,
+            )
+            _, stderr_bytes = self._proc.communicate()
+            if self._cancelled:
+                return
+            if self._proc.returncode == 0 and self._out_path.is_file() and self._out_path.stat().st_size > 0:
+                self.finished_ok.emit(str(self._out_path))
+            else:
+                err_txt = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+                last_lines = "\n".join(err_txt.splitlines()[-3:]) if err_txt else "FFmpeg error"
+                self.failed.emit(last_lines)
+        except Exception as exc:
+            if not self._cancelled:
+                self.failed.emit(str(exc))
+
+
+class _AudioOverlay(QWidget):
+    """Dark gradient card displayed over the video view when playing audio-only files."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("audioOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet(
+            "QWidget#audioOverlay {"
+            "  background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #11111b, stop:0.5 #1e1e2e, stop:1 #181825);"
+            "}"
+        )
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(12)
+        layout.setContentsMargins(24, 24, 24, 80)
+
+        self._art_label = QLabel("🎵")
+        self._art_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._art_label.setFixedSize(200, 200)
+        self._art_label.setStyleSheet(
+            "background-color: rgba(137, 180, 250, 0.12);"
+            "border: 1.5px solid rgba(137, 180, 250, 0.35);"
+            "border-radius: 20px;"
+            "font-size: 76px;"
+            "color: #89b4fa;"
+        )
+        layout.addWidget(self._art_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self._title_label = QLabel("")
+        self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title_label.setWordWrap(True)
+        self._title_label.setStyleSheet("color: #cdd6f4; font-size: 20px; font-weight: bold;")
+        layout.addWidget(self._title_label)
+
+        self._artist_label = QLabel("")
+        self._artist_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._artist_label.setStyleSheet("color: #a6adc8; font-size: 13px;")
+        layout.addWidget(self._artist_label)
+
+        self._badge_label = QLabel("")
+        self._badge_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._badge_label.setStyleSheet(
+            "background-color: rgba(137, 180, 250, 0.18);"
+            "color: #89b4fa;"
+            "border: 1px solid rgba(137, 180, 250, 0.45);"
+            "border-radius: 10px;"
+            "padding: 3px 12px;"
+            "font-size: 11px;"
+            "font-weight: bold;"
+        )
+        layout.addWidget(self._badge_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self._raw_filename = ""
+        self._raw_ext = ""
+        self._has_custom_artist = False
+
+    def set_track(self, filename: str, ext: str) -> None:
+        self._raw_filename = filename
+        self._raw_ext = ext.lstrip(".").upper() or "AUDIO"
+        self._has_custom_artist = False
+        self._title_label.setText(filename)
+        self._artist_label.setText(loc("audio_format_label"))
+        self._badge_label.setText(self._raw_ext)
+        self._art_label.setPixmap(QPixmap())
+        self._art_label.setText("🎵")
+
+    def update_metadata(self, meta: QMediaMetaData) -> None:
+        title = meta.value(QMediaMetaData.Key.Title)
+        if title:
+            self._title_label.setText(str(title))
+        artists = meta.value(QMediaMetaData.Key.ContributingArtist) or meta.value(QMediaMetaData.Key.AlbumArtist)
+        album = meta.value(QMediaMetaData.Key.AlbumTitle)
+        parts = []
+        if artists:
+            parts.append(", ".join(artists) if isinstance(artists, (list, tuple)) else str(artists))
+        if album:
+            parts.append(str(album))
+        if parts:
+            self._has_custom_artist = True
+            self._artist_label.setText("  •  ".join(parts))
+
+        cover = meta.value(QMediaMetaData.Key.CoverArtImage) or meta.value(QMediaMetaData.Key.ThumbnailImage)
+        if isinstance(cover, QImage) and not cover.isNull():
+            pm = QPixmap.fromImage(cover).scaled(
+                200, 200, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+            )
+            self._art_label.setText("")
+            self._art_label.setPixmap(pm)
+
+    def set_status_message(self, text: str) -> None:
+        self._artist_label.setText(text)
+
+    def retranslate_ui(self) -> None:
+        if not self._has_custom_artist and self._raw_filename:
+            self._artist_label.setText(loc("audio_format_label"))
 
 
 class VideoAdjustmentOverlay(QGraphicsItem):
@@ -530,9 +715,18 @@ class VideoPlayer(QWidget):
         self._is_seeking = False
         self._playback_rate: float = 1.0
         self._is_network_stream: bool = False
+        self._is_audio_only: bool = False
         self._stream_raw_url: str = ""
         self._stream_display_name: str = ""
         self._stream_recorder = StreamRecorder(self)
+        self._temp_files: list[Path] = []
+        self._fallback_attempted: bool = False
+        self._fallback_worker: Optional[_FFmpegFallbackWorker] = None
+        self._pending_error_msg: str = ""
+
+        # Audio-only overlay card (shown over video view for .m4a, .ogg, .mp3, etc.)
+        self._audio_overlay = _AudioOverlay(self)
+        self._audio_overlay.hide()
 
         self._setup_ui()
         self._connect_signals()
@@ -734,6 +928,7 @@ class VideoPlayer(QWidget):
 
         self._player.errorOccurred.connect(self._on_player_error)
         self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+        self._player.metaDataChanged.connect(self._on_metadata_changed)
 
         self._video_view.video_item.videoSink().videoFrameChanged.connect(
             self._on_first_video_frame
@@ -1029,6 +1224,9 @@ class VideoPlayer(QWidget):
         """Position the floating controls bar along the bottom edge of the player."""
         if not hasattr(self, "_controls") or self.width() <= 0:
             return
+        if hasattr(self, "_audio_overlay") and self._audio_overlay.isVisible():
+            self._audio_overlay.setGeometry(0, 0, self.width(), self.height())
+            self._audio_overlay.raise_()
         w = self.width()
         self._controls.setFixedWidth(w)
         self._controls.adjustSize()
@@ -1047,6 +1245,8 @@ class VideoPlayer(QWidget):
 
     def _can_auto_hide(self) -> bool:
         """Return True when playback controls are allowed to auto-hide."""
+        if self._is_audio_only:
+            return False
         return (
             self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
             and not self._is_seeking
@@ -1221,6 +1421,7 @@ class VideoPlayer(QWidget):
 
         if is_stream:
             self._current_path = None
+            self._is_audio_only = False
             fallback_name = path_str.split("?")[0].rstrip("/").split("/")[-1] or "Canlı Akış"
             self._display_file_name = display_name or self._stream_display_name or fallback_name
             url = QUrl(path_str)
@@ -1228,13 +1429,24 @@ class VideoPlayer(QWidget):
             self._record_btn.setText("🔴 Yayını Kaydet")
             self._record_btn.setStyleSheet("QPushButton { font-weight: bold; color: #f38ba8; }")
             self._trim_btn.setVisible(False)
+            self._audio_overlay.hide()
         else:
             self._current_path = Path(path).resolve()
+            self._is_audio_only = self._current_path.suffix.lower() in FileManager.AUDIO_EXTENSIONS
             self._display_file_name = display_name or self._current_path.name
             url = QUrl.fromLocalFile(str(self._current_path))
             self._record_btn.setVisible(False)
-            self._trim_btn.setVisible(True)
+            self._trim_btn.setVisible(not self._is_audio_only)
+            if self._is_audio_only:
+                self._audio_overlay.set_track(self._display_file_name, self._current_path.suffix)
+                self._audio_overlay.setGeometry(0, 0, self.width(), self.height())
+                self._audio_overlay.show()
+                self._audio_overlay.raise_()
+            else:
+                self._audio_overlay.hide()
 
+        self._fallback_attempted = False
+        self._pending_error_msg = ""
         self._has_video_frame = False
         self._luminance_analyzed = False
         self._adaptive_gamma_boost = 0.0
@@ -1288,10 +1500,53 @@ class VideoPlayer(QWidget):
         """Apply brightness/contrast/gamma color adjustments to video."""
         self._video_view.apply_adjustments(brightness, contrast, gamma)
 
+    def _cleanup_temp_files(self) -> None:
+        remaining: list[Path] = []
+        for f in list(self._temp_files):
+            try:
+                if f.exists():
+                    f.unlink()
+            except OSError:
+                remaining.append(f)
+        self._temp_files = remaining
+
+    def _stop_fallback_worker(self) -> None:
+        worker = self._fallback_worker
+        if worker is not None:
+            try:
+                worker.finished_ok.disconnect(self._on_fallback_ready)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                worker.failed.disconnect(self._on_fallback_failed)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                worker.cancel()
+                if not worker.wait(1500):
+                    proc = getattr(worker, "_proc", None)
+                    if proc is not None and proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    worker.wait(2000)
+            except Exception:
+                pass
+            if worker.isRunning():
+                # Keep reference alive on Qt parent until finished to avoid QThread abort
+                worker.finished.connect(worker.deleteLater)
+            self._fallback_worker = None
+
     def cleanup(self) -> None:
+        self._stop_fallback_worker()
         if hasattr(self, "_stream_recorder") and self._stream_recorder.is_recording:
             self._stream_recorder.stop_recording()
         self._is_network_stream = False
+        self._is_audio_only = False
+        self._fallback_attempted = False
+        self._pending_error_msg = ""
+        self._audio_overlay.hide()
         self._stream_raw_url = ""
         self._record_btn.setVisible(False)
         self._has_video_frame = False
@@ -1301,6 +1556,7 @@ class VideoPlayer(QWidget):
         self._current_path = None
         if hasattr(self, "_current_frame"):
             self._current_frame = None
+        self._cleanup_temp_files()
         self._is_previewing_trim = False
         self._video_view.cancel_crop()
         if self._trim_panel.isVisible():
@@ -1367,11 +1623,7 @@ class VideoPlayer(QWidget):
         if msg.clickedButton() == play_btn:
             self.load_video(output_path)
         elif msg.clickedButton() == folder_btn:
-            import os
-            try:
-                os.startfile(Path(output_path).parent)
-            except Exception:
-                pass
+            _open_in_file_manager(Path(output_path).parent)
 
     def _on_recording_error(self, err_msg: str) -> None:
         self._record_btn.setText("🔴 Yayını Kaydet")
@@ -1512,7 +1764,58 @@ class VideoPlayer(QWidget):
             return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
         return f"{minutes:02d}:{seconds:02d}"
 
+    def _on_metadata_changed(self) -> None:
+        if self._is_audio_only and hasattr(self, "_audio_overlay"):
+            self._audio_overlay.update_metadata(self._player.metaData())
+
+    def retranslate_ui(self) -> None:
+        if hasattr(self, "_audio_overlay"):
+            self._audio_overlay.retranslate_ui()
+
     @Slot(QMediaPlayer.Error, str)
     def _on_player_error(self, error: QMediaPlayer.Error, error_string: str) -> None:
-        if error != QMediaPlayer.Error.NoError:
-            self.playback_error.emit(f"{error_string} (Hata Kodu: {error.name})")
+        if error == QMediaPlayer.Error.NoError:
+            return
+        err_msg = f"{error_string} (Hata Kodu: {error.name})"
+        # Try automatic FFmpeg fallback transcode for incompatible local files
+        if (
+            not self._is_network_stream
+            and self._current_path is not None
+            and self._current_path.is_file()
+            and not self._fallback_attempted
+            and get_ffmpeg_executable() is not None
+        ):
+            self._fallback_attempted = True
+            self._pending_error_msg = err_msg
+            suffix = ".wav" if self._is_audio_only else ".mp4"
+            fd, tmp_name = tempfile.mkstemp(prefix="mediaviewer_fb_", suffix=suffix)
+            import os
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            self._temp_files.append(tmp_path)
+            if self._is_audio_only and self._audio_overlay.isVisible():
+                self._audio_overlay.set_status_message(loc("converting_fallback"))
+            else:
+                self._video_view.show_osd(loc("converting_fallback"), True)
+            worker = _FFmpegFallbackWorker(self._current_path, self._is_audio_only, tmp_path, self)
+            worker.finished_ok.connect(self._on_fallback_ready)
+            worker.failed.connect(self._on_fallback_failed)
+            self._fallback_worker = worker
+            worker.start()
+            return
+        self.playback_error.emit(err_msg)
+
+    def _on_fallback_ready(self, out_path_str: str) -> None:
+        self._fallback_worker = None
+        if self._current_path is None:
+            return
+        if self._is_audio_only and self._audio_overlay.isVisible():
+            self._audio_overlay.retranslate_ui()
+        self._player.setSource(QUrl.fromLocalFile(out_path_str))
+        self._attach_audio()
+        self._player.play()
+
+    def _on_fallback_failed(self, err_detail: str) -> None:
+        self._fallback_worker = None
+        msg = self._pending_error_msg or loc("fallback_failed").format(err_detail)
+        self.playback_error.emit(f"{msg}\n{err_detail}")

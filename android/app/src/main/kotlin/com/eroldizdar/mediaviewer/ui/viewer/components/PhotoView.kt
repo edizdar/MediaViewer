@@ -83,10 +83,18 @@ fun PhotoView(
             ),
         contentAlignment = Alignment.Center
     ) {
+        val lowerName = item.name.lowercase()
+        val lowerMime = item.mimeType.lowercase()
+        val isAnimatedCandidate = lowerName.endsWith(".gif") ||
+            lowerName.endsWith(".webp") ||
+            lowerName.endsWith(".apng") ||
+            lowerName.endsWith(".jxl") ||
+            lowerMime in setOf("image/gif", "image/webp", "image/apng", "image/jxl")
+
         AsyncImage(
             model = ImageRequest.Builder(context)
                 .data(item.uri)
-                .crossfade(true)
+                .crossfade(!isAnimatedCandidate)
                 .build(),
             contentDescription = item.name,
             contentScale = ContentScale.Fit,

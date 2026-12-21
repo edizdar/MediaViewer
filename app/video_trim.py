@@ -30,25 +30,28 @@ def get_ffmpeg_executable() -> Optional[str]:
         meipass = Path(sys._MEIPASS)
         for cand in (
             meipass / "ffmpeg.exe",
+            meipass / "ffmpeg",
             meipass / "ffmpeg-win-x86_64-v7.1.exe",
             meipass / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
         ):
-            if cand.is_file():
+            if cand.is_file() and (sys.platform == "win32" or os.access(cand, os.X_OK)):
                 return str(cand)
-        matches = list(meipass.glob("**/ffmpeg*.exe"))
-        if matches and matches[0].is_file():
+        matches = list(meipass.glob("**/ffmpeg*.exe")) + list(meipass.glob("**/ffmpeg-linux*"))
+        if matches and matches[0].is_file() and (sys.platform == "win32" or os.access(matches[0], os.X_OK)):
             return str(matches[0])
 
     # 2. Next to running executable or script (non-recursive to avoid freezing on large folders)
     base_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
     for cand in (
         base_dir / "ffmpeg.exe",
+        base_dir / "ffmpeg",
         base_dir / "ffmpeg-win-x86_64-v7.1.exe",
         base_dir / "bin" / "ffmpeg.exe",
+        base_dir / "bin" / "ffmpeg",
         base_dir / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
     ):
         try:
-            if cand.is_file():
+            if cand.is_file() and (sys.platform == "win32" or os.access(cand, os.X_OK)):
                 return str(cand)
         except OSError:
             pass

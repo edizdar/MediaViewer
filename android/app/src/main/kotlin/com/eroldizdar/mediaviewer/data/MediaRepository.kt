@@ -228,7 +228,90 @@ class MediaRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+
+        // Supplement with MediaStore.Files for formats sometimes omitted from Images table (JXL, TIFF, SVG, AVIF, HEIC/HEIF)
+        val seenKeys = mutableSetOf<String>()
+        result.forEach { item ->
+            item.path?.lowercase()?.let { seenKeys.add(it) }
+            seenKeys.add("${item.name.lowercase()}|${item.size}|${item.dateModified}")
+        }
+        result.addAll(
+            queryFilesByExtensions(
+                context = context,
+                extensions = listOf("%.jxl", "%.tif", "%.tiff", "%.svg", "%.avif", "%.heic", "%.heif", "%.apng"),
+                mediaType = MediaType.IMAGE,
+                defaultMime = "image/jpeg",
+                seenKeys = seenKeys
+            )
+        )
         return result
+    }
+
+    private fun queryFilesByExtensions(
+        context: Context,
+        extensions: List<String>,
+        mediaType: MediaType,
+        defaultMime: String,
+        seenKeys: MutableSet<String>
+    ): List<MediaItem> {
+        val extras = mutableListOf<MediaItem>()
+        try {
+            val filesUri = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.MIME_TYPE,
+                MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.DATE_MODIFIED,
+                MediaStore.Files.FileColumns.DATA
+            )
+            val selection = extensions.joinToString(" OR ") { "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?" }
+            val selectionArgs = extensions.toTypedArray()
+
+            context.contentResolver.query(
+                filesUri,
+                projection,
+                selection,
+                selectionArgs,
+                "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: continue
+                    val size = cursor.getLong(sizeCol)
+                    if (size <= 0L) continue
+                    val date = cursor.getLong(dateCol)
+                    val path = if (dataCol != -1) cursor.getString(dataCol) else null
+                    val metaKey = "${name.lowercase()}|$size|$date"
+                    val pathKey = path?.lowercase()
+                    if ((pathKey != null && seenKeys.contains(pathKey)) || seenKeys.contains(metaKey)) continue
+                    if (pathKey != null) seenKeys.add(pathKey)
+                    seenKeys.add(metaKey)
+                    val mime = (if (mimeCol != -1) cursor.getString(mimeCol) else null) ?: defaultMime
+                    val contentUri = ContentUris.withAppendedId(filesUri, id)
+                    extras.add(
+                        MediaItem(
+                            id = id,
+                            uriString = contentUri.toString(),
+                            name = name,
+                            mimeType = mime,
+                            mediaType = mediaType,
+                            size = size,
+                            dateModified = date,
+                            path = path
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        return extras
     }
 
     private fun queryVideos(context: Context): List<MediaItem> {
@@ -295,6 +378,22 @@ class MediaRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+
+        // Supplement with MediaStore.Files for 3GPP/3GPP2/OGV/MKV entries not indexed as video
+        val seenKeys = mutableSetOf<String>()
+        result.forEach { item ->
+            item.path?.lowercase()?.let { seenKeys.add(it) }
+            seenKeys.add("${item.name.lowercase()}|${item.size}|${item.dateModified}")
+        }
+        result.addAll(
+            queryFilesByExtensions(
+                context = context,
+                extensions = listOf("%.3gpp", "%.3gpp2", "%.3gp", "%.ogv", "%.ogm"),
+                mediaType = MediaType.VIDEO,
+                defaultMime = "video/3gpp",
+                seenKeys = seenKeys
+            )
+        )
         return result
     }
 
@@ -311,11 +410,7 @@ class MediaRepository {
         )
 
         try {
-            val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.DURATION} > 0"
-            } else {
-                null
-            }
+            val selection = "${MediaStore.Audio.Media.SIZE} > 0"
 
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -402,9 +497,14 @@ class MediaRepository {
             else -> {
                 val ext = name.substringAfterLast('.', "").lowercase()
                 when (ext) {
-                    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "avif" -> MediaType.IMAGE
-                    "mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "ts", "m4v", "wmv", "m3u8", "m3u" -> MediaType.VIDEO
-                    "mp3", "wav", "flac", "m4a", "aac", "ogg", "wma", "opus" -> MediaType.AUDIO
+                    "jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "heic", "heif", "avif",
+                    "jxl", "tif", "tiff", "svg", "ico", "jp2", "dng", "raw" -> MediaType.IMAGE
+                    "mp4", "mkv", "avi", "mov", "3gp", "3g2", "3gpp", "3gpp2", "webm", "flv",
+                    "ts", "mts", "m2ts", "m4v", "wmv", "ogv", "ogm", "mpg", "mpeg", "vob",
+                    "asf", "rm", "rmvb", "m3u8", "m3u" -> MediaType.VIDEO
+                    "mp3", "wav", "flac", "m4a", "m4b", "m4r", "aac", "ogg", "oga", "wma",
+                    "opus", "alac", "aiff", "aif", "amr", "ac3", "eac3", "dts", "ape",
+                    "mid", "midi", "mka", "3ga" -> MediaType.AUDIO
                     else -> MediaType.IMAGE
                 }
             }
