@@ -24,7 +24,11 @@ python3 - "${ROOT_DIR}/linux/mediaviewer.desktop" "${APPS_DIR}/mediaviewer.deskt
 import sys
 from pathlib import Path
 src, dst, bin_path = sys.argv[1], sys.argv[2], sys.argv[3]
-quoted = f'"{bin_path}"' if any(c in bin_path for c in ' \t\'"\\$&|') else bin_path
+if any(c in bin_path for c in ' \t\'"\\$`&|;<>()?*#~='):
+    escaped = bin_path.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`')
+    quoted = f'"{escaped}"'
+else:
+    quoted = bin_path
 text = Path(src).read_text(encoding='utf-8')
 lines = [
     f"Exec={quoted} %f" if line.startswith("Exec=") else line

@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -20,47 +21,65 @@ from PySide6.QtWidgets import (
     QStyleOptionSlider,
 )
 
+from app.localization import get_localization
+
+
+def _is_usable_executable(path: Path) -> bool:
+    import sys
+    try:
+        return path.is_file() and (sys.platform == "win32" or os.access(path, os.X_OK))
+    except OSError:
+        return False
+
 
 def get_ffmpeg_executable() -> Optional[str]:
     """Find a usable ffmpeg executable, checking PyInstaller bundled path, next to exe, imageio_ffmpeg, and PATH."""
     import sys
 
+    is_win = sys.platform == "win32"
+
     # 1. PyInstaller bundled unpacked directory (_MEIPASS)
     if hasattr(sys, "_MEIPASS"):
         meipass = Path(sys._MEIPASS)
-        for cand in (
-            meipass / "ffmpeg.exe",
-            meipass / "ffmpeg",
-            meipass / "ffmpeg-win-x86_64-v7.1.exe",
-            meipass / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
-        ):
-            if cand.is_file() and (sys.platform == "win32" or os.access(cand, os.X_OK)):
+        cands = (
+            (
+                meipass / "ffmpeg.exe",
+                meipass / "ffmpeg-win-x86_64-v7.1.exe",
+                meipass / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
+            )
+            if is_win
+            else (meipass / "ffmpeg", meipass / "bin" / "ffmpeg")
+        )
+        for cand in cands:
+            if _is_usable_executable(cand):
                 return str(cand)
-        matches = list(meipass.glob("**/ffmpeg*.exe")) + list(meipass.glob("**/ffmpeg-linux*"))
-        if matches and matches[0].is_file() and (sys.platform == "win32" or os.access(matches[0], os.X_OK)):
-            return str(matches[0])
+        patterns = ("**/ffmpeg*.exe",) if is_win else ("**/ffmpeg-linux*", "**/ffmpeg-osx*", "**/ffmpeg")
+        for pat in patterns:
+            for match in meipass.glob(pat):
+                if _is_usable_executable(match):
+                    return str(match)
 
     # 2. Next to running executable or script (non-recursive to avoid freezing on large folders)
     base_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
-    for cand in (
-        base_dir / "ffmpeg.exe",
-        base_dir / "ffmpeg",
-        base_dir / "ffmpeg-win-x86_64-v7.1.exe",
-        base_dir / "bin" / "ffmpeg.exe",
-        base_dir / "bin" / "ffmpeg",
-        base_dir / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
-    ):
-        try:
-            if cand.is_file() and (sys.platform == "win32" or os.access(cand, os.X_OK)):
-                return str(cand)
-        except OSError:
-            pass
+    cands2 = (
+        (
+            base_dir / "ffmpeg.exe",
+            base_dir / "ffmpeg-win-x86_64-v7.1.exe",
+            base_dir / "bin" / "ffmpeg.exe",
+            base_dir / "imageio_ffmpeg" / "binaries" / "ffmpeg-win-x86_64-v7.1.exe",
+        )
+        if is_win
+        else (base_dir / "ffmpeg", base_dir / "bin" / "ffmpeg")
+    )
+    for cand in cands2:
+        if _is_usable_executable(cand):
+            return str(cand)
 
     # 3. imageio_ffmpeg library
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and os.path.isfile(exe):
+        if exe and _is_usable_executable(Path(exe)):
             return exe
     except Exception:
         pass
@@ -73,7 +92,106 @@ def get_ffmpeg_executable() -> Optional[str]:
     return None
 
 
-class VideoTrimWorker(QThread):
+def _codec_args_for_output(output_path: Path, crf: str = "20", preset: str = "veryfast") -> list[str]:
+    """Return container-compatible video/audio codec flags for FFmpeg re-encoding."""
+    ext = output_path.suffix.lower()
+    if ext == ".webm":
+        return [
+            "-c:v", "libvpx",
+            "-b:v", "2M",
+            "-crf", crf,
+            "-pix_fmt", "yuv420p",
+            "-c:a", "libopus",
+            "-b:a", "128k",
+        ]
+    if ext in (".ogv", ".ogg"):
+        return [
+            "-c:v", "libtheora",
+            "-q:v", "7",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "libvorbis",
+            "-q:a", "5",
+        ]
+    args = [
+        "-c:v", "libx264",
+        "-preset", preset,
+        "-crf", crf,
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+    ]
+    if ext in (".mp4", ".m4v", ".mov"):
+        args.extend(["-movflags", "+faststart"])
+    return args
+
+
+def _cleanup_partial_output(input_path: Path, output_path: Path) -> None:
+    """Remove partial or empty output file after failed or cancelled FFmpeg execution."""
+    try:
+        if output_path.is_file() and output_path.resolve() != input_path.resolve():
+            output_path.unlink()
+    except OSError:
+        pass
+
+
+class _FFmpegSubprocessWorker(QThread):
+    """Base QThread managing a cancellable FFmpeg child process without zombie leaks."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._proc_lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._cancelled: bool = False
+
+    def cancel(self) -> None:
+        """Terminate (and kill if unresponsive) the active FFmpeg child process."""
+        with self._proc_lock:
+            self._cancelled = True
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+    def _run_ffmpeg(self, cmd: list[str]) -> tuple[int, str]:
+        startupinfo = None
+        creationflags = 0
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        with self._proc_lock:
+            if self._cancelled:
+                return -1, "Cancelled"
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                startupinfo=startupinfo,
+                creationflags=creationflags,
+            )
+            self._proc = proc
+        try:
+            _, stderr_bytes = proc.communicate()
+            err_text = (stderr_bytes or b"").decode("utf-8", errors="replace")
+            return proc.returncode, err_text
+        finally:
+            with self._proc_lock:
+                if self._proc is proc:
+                    self._proc = None
+
+
+class VideoTrimWorker(_FFmpegSubprocessWorker):
     """Background worker thread that runs FFmpeg to trim and/or crop a video segment."""
 
     finished = Signal(bool, str, str)  # (success, message, output_path)
@@ -98,12 +216,8 @@ class VideoTrimWorker(QThread):
 
     def run(self) -> None:
         start_str = f"{self._start:.3f}"
-        end_str = f"{self._end:.3f}"
-
-        startupinfo = None
-        if os.name == "nt":
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        dur_str = f"{max(0.1, self._end - self._start):.3f}"
+        is_tr = get_localization().current_language == "tr"
 
         # ── Case A: Spatial Rectangular Crop requested ──
         if self._crop_box is not None:
@@ -114,120 +228,124 @@ class VideoTrimWorker(QThread):
             x = max(0, int(raw_x) - (int(raw_x) % 2))
             y = max(0, int(raw_y) - (int(raw_y) % 2))
 
+            cw_expr = f"max(2\\,trunc(min({w}\\,iw)/2)*2)"
+            ch_expr = f"max(2\\,trunc(min({h}\\,ih)/2)*2)"
+            cx_expr = f"min({x}\\,max(0\\,iw-{cw_expr}))"
+            cy_expr = f"min({y}\\,max(0\\,ih-{ch_expr}))"
+            vf_crop = f"pad=ceil(iw/2)*2:ceil(ih/2)*2,crop={cw_expr}:{ch_expr}:{cx_expr}:{cy_expr}"
+
             cmd_crop = [
                 self._ffmpeg,
                 "-y",
+                "-nostats",
+                "-loglevel", "error",
                 "-ss", start_str,
-                "-to", end_str,
                 "-i", str(self._input),
-                "-vf", f"crop={w}:{h}:{x}:{y}",
-                "-c:v", "libx264",
-                "-preset", "veryfast",
-                "-crf", "20",
-                "-c:a", "aac",
-                "-b:a", "192k",
+                "-t", dur_str,
+                "-vf", vf_crop,
+                *_codec_args_for_output(self._output, crf="20", preset="veryfast"),
                 "-avoid_negative_ts", "make_zero",
                 str(self._output),
             ]
 
             try:
-                res = subprocess.run(
-                    cmd_crop,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    startupinfo=startupinfo,
-                )
-                if res.returncode == 0 and self._output.is_file() and self._output.stat().st_size > 1024:
-                    self.finished.emit(True, "Video alanı ve süresi başarıyla kırpıldı.", str(self._output))
+                rc, err = self._run_ffmpeg(cmd_crop)
+                if self._cancelled:
+                    _cleanup_partial_output(self._input, self._output)
                     return
-                else:
-                    err_msg = res.stderr[-400:] if res.stderr else "Bilinmeyen FFmpeg kırpma hatası."
-                    self.finished.emit(False, f"Video kırpma başarısız oldu:\n{err_msg}", "")
+                if rc == 0 and self._output.is_file() and self._output.stat().st_size > 0:
+                    msg = (
+                        "Video alanı ve süresi başarıyla kırpıldı."
+                        if is_tr
+                        else "Video area and duration cropped successfully."
+                    )
+                    self.finished.emit(True, msg, str(self._output))
                     return
+                _cleanup_partial_output(self._input, self._output)
+                err_msg = err[-400:].strip() if err else ("Bilinmeyen FFmpeg kırpma hatası." if is_tr else "Unknown FFmpeg crop error.")
+                prefix = "Video kırpma başarısız oldu" if is_tr else "Video crop failed"
+                self.finished.emit(False, f"{prefix}:\n{err_msg}", "")
+                return
             except Exception as e:
-                self.finished.emit(False, f"FFmpeg çalıştırma hatası: {e}", "")
+                _cleanup_partial_output(self._input, self._output)
+                if not self._cancelled:
+                    prefix = "FFmpeg çalıştırma hatası" if is_tr else "FFmpeg execution error"
+                    self.finished.emit(False, f"{prefix}: {e}", "")
                 return
 
         # ── Case B: Pure Time Trim (Lossless stream copy) ──
-        # 1. Attempt lossless stream copy first (-c copy)
         cmd_copy = [
             self._ffmpeg,
             "-y",
-            "-ss",
-            start_str,
-            "-to",
-            end_str,
-            "-i",
-            str(self._input),
-            "-c",
-            "copy",
-            "-avoid_negative_ts",
-            "make_zero",
+            "-nostats",
+            "-loglevel", "error",
+            "-ss", start_str,
+            "-i", str(self._input),
+            "-t", dur_str,
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
             str(self._output),
         ]
 
         try:
-            res = subprocess.run(
-                cmd_copy,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                startupinfo=startupinfo,
-            )
-
-            # Check if output exists and is non-empty
-            if res.returncode == 0 and self._output.is_file() and self._output.stat().st_size > 1024:
-                self.finished.emit(True, "Kayıpsız kesme başarıyla tamamlandı.", str(self._output))
+            rc, _ = self._run_ffmpeg(cmd_copy)
+            if self._cancelled:
+                _cleanup_partial_output(self._input, self._output)
                 return
+            if rc == 0 and self._output.is_file() and self._output.stat().st_size > 0:
+                msg = (
+                    "Kayıpsız kesme başarıyla tamamlandı."
+                    if is_tr
+                    else "Lossless trim completed successfully."
+                )
+                self.finished.emit(True, msg, str(self._output))
+                return
+            _cleanup_partial_output(self._input, self._output)
         except Exception:
-            pass
+            _cleanup_partial_output(self._input, self._output)
+            if self._cancelled:
+                return
 
         # 2. Fallback to fast re-encode if stream copy fails
         cmd_reencode = [
             self._ffmpeg,
             "-y",
-            "-ss",
-            start_str,
-            "-to",
-            end_str,
-            "-i",
-            str(self._input),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
+            "-nostats",
+            "-loglevel", "error",
+            "-ss", start_str,
+            "-i", str(self._input),
+            "-t", dur_str,
+            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            *_codec_args_for_output(self._output, crf="22", preset="veryfast"),
+            "-avoid_negative_ts", "make_zero",
             str(self._output),
         ]
 
         try:
-            res2 = subprocess.run(
-                cmd_reencode,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                startupinfo=startupinfo,
-            )
-
-            if res2.returncode == 0 and self._output.is_file() and self._output.stat().st_size > 1024:
-                self.finished.emit(True, "Yeniden kodlama ile video başarıyla kesildi.", str(self._output))
+            rc2, err2 = self._run_ffmpeg(cmd_reencode)
+            if self._cancelled:
+                _cleanup_partial_output(self._input, self._output)
+                return
+            if rc2 == 0 and self._output.is_file() and self._output.stat().st_size > 0:
+                msg = (
+                    "Yeniden kodlama ile video başarıyla kesildi."
+                    if is_tr
+                    else "Video trimmed successfully with re-encoding."
+                )
+                self.finished.emit(True, msg, str(self._output))
             else:
-                err_msg = res2.stderr[-400:] if res2.stderr else "Bilinmeyen FFmpeg hatası."
-                self.finished.emit(False, f"Kesme başarısız oldu:\n{err_msg}", "")
+                _cleanup_partial_output(self._input, self._output)
+                err_msg = err2[-400:].strip() if err2 else ("Bilinmeyen FFmpeg hatası." if is_tr else "Unknown FFmpeg error.")
+                prefix = "Kesme başarısız oldu" if is_tr else "Trim failed"
+                self.finished.emit(False, f"{prefix}:\n{err_msg}", "")
         except Exception as e:
-            self.finished.emit(False, f"FFmpeg çalıştırma hatası: {e}", "")
+            _cleanup_partial_output(self._input, self._output)
+            if not self._cancelled:
+                prefix = "FFmpeg çalıştırma hatası" if is_tr else "FFmpeg execution error"
+                self.finished.emit(False, f"{prefix}: {e}", "")
 
 
-class VideoTranscodeWorker(QThread):
+class VideoTranscodeWorker(_FFmpegSubprocessWorker):
     """Background worker thread that transcodes an incompatible or black-screen video
     into standard, universally compatible H.264 MP4 with AAC audio (YUV420p).
     """
@@ -249,57 +367,47 @@ class VideoTranscodeWorker(QThread):
         self._preset = preset
 
     def run(self) -> None:
-        startupinfo = None
-        if os.name == "nt":
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        is_tr = get_localization().current_language == "tr"
 
-        # Transcode video to standard H.264 High/Main profile with universal YUV420p pixel format
-        # and standard AAC stereo audio, ensuring compatibility across all Windows systems and players.
+        # Transcode video to standard H.264 with universal YUV420p pixel format (even dims padded)
+        # and standard AAC audio, ensuring compatibility across desktop and mobile players.
         cmd = [
             self._ffmpeg,
             "-y",
-            "-threads",
-            "0",
-            "-i",
-            str(self._input),
-            "-c:v",
-            "libx264",
-            "-preset",
-            self._preset,
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
+            "-nostats",
+            "-loglevel", "error",
+            "-threads", "0",
+            "-i", str(self._input),
+            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            *_codec_args_for_output(self._output, crf="22", preset=self._preset),
             str(self._output),
         ]
 
         try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                startupinfo=startupinfo,
-            )
-
-            if res.returncode == 0 and self._output.is_file() and self._output.stat().st_size > 1024:
-                self.finished.emit(True, "Video başarıyla uyumlu MP4 formatına dönüştürüldü.", str(self._output))
+            rc, err = self._run_ffmpeg(cmd)
+            if self._cancelled:
+                _cleanup_partial_output(self._input, self._output)
+                return
+            if rc == 0 and self._output.is_file() and self._output.stat().st_size > 0:
+                msg = (
+                    "Video başarıyla uyumlu MP4 formatına dönüştürüldü."
+                    if is_tr
+                    else "Video transcoded to compatible MP4 successfully."
+                )
+                self.finished.emit(True, msg, str(self._output))
             else:
-                err_msg = res.stderr[-400:] if res.stderr else "Bilinmeyen FFmpeg dönüştürme hatası."
-                self.finished.emit(False, f"Dönüştürme başarısız oldu:\n{err_msg}", "")
+                _cleanup_partial_output(self._input, self._output)
+                err_msg = err[-400:].strip() if err else ("Bilinmeyen FFmpeg dönüştürme hatası." if is_tr else "Unknown FFmpeg transcode error.")
+                prefix = "Dönüştürme başarısız oldu" if is_tr else "Transcoding failed"
+                self.finished.emit(False, f"{prefix}:\n{err_msg}", "")
         except Exception as e:
-            self.finished.emit(False, f"FFmpeg çalıştırma hatası: {e}", "")
+            _cleanup_partial_output(self._input, self._output)
+            if not self._cancelled:
+                prefix = "FFmpeg çalıştırma hatası" if is_tr else "FFmpeg execution error"
+                self.finished.emit(False, f"{prefix}: {e}", "")
 
 
-class VideoEnhanceWorker(QThread):
+class VideoEnhanceWorker(_FFmpegSubprocessWorker):
     """Background worker thread that enhances video quality using FFmpeg:
     - hqdn3d (3D spatial/temporal denoise to remove compression grain)
     - unsharp (intelligent edge sharpening)
@@ -321,12 +429,10 @@ class VideoEnhanceWorker(QThread):
         self._output = output_path
 
     def run(self) -> None:
-        startupinfo = None
-        if os.name == "nt":
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        is_tr = get_localization().current_language == "tr"
 
         vf_filters = (
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2,"
             "hqdn3d=1.5:1.5:4:4,"
             "unsharp=5:5:0.8:5:5:0.0,"
             "eq=contrast=1.12:brightness=0.03:saturation=1.16:gamma=1.10"
@@ -335,42 +441,36 @@ class VideoEnhanceWorker(QThread):
         cmd = [
             self._ffmpeg,
             "-y",
-            "-i",
-            str(self._input),
-            "-vf",
-            vf_filters,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
+            "-nostats",
+            "-loglevel", "error",
+            "-i", str(self._input),
+            "-vf", vf_filters,
+            *_codec_args_for_output(self._output, crf="20", preset="fast"),
             str(self._output),
         ]
 
         try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                startupinfo=startupinfo,
-            )
-
-            if res.returncode == 0 and self._output.is_file() and self._output.stat().st_size > 1024:
-                self.finished.emit(True, "Video kalitesi başarıyla artırıldı ve netleştirildi.", str(self._output))
+            rc, err = self._run_ffmpeg(cmd)
+            if self._cancelled:
+                _cleanup_partial_output(self._input, self._output)
+                return
+            if rc == 0 and self._output.is_file() and self._output.stat().st_size > 0:
+                msg = (
+                    "Video kalitesi başarıyla artırıldı ve netleştirildi."
+                    if is_tr
+                    else "Video enhanced and sharpened successfully."
+                )
+                self.finished.emit(True, msg, str(self._output))
             else:
-                err_msg = res.stderr[-400:] if res.stderr else "Bilinmeyen FFmpeg iyileştirme hatası."
-                self.finished.emit(False, f"İyileştirme başarısız oldu:\n{err_msg}", "")
+                _cleanup_partial_output(self._input, self._output)
+                err_msg = err[-400:].strip() if err else ("Bilinmeyen FFmpeg iyileştirme hatası." if is_tr else "Unknown FFmpeg enhancement error.")
+                prefix = "İyileştirme başarısız oldu" if is_tr else "Enhancement failed"
+                self.finished.emit(False, f"{prefix}:\n{err_msg}", "")
         except Exception as e:
-            self.finished.emit(False, f"FFmpeg çalıştırma hatası: {e}", "")
+            _cleanup_partial_output(self._input, self._output)
+            if not self._cancelled:
+                prefix = "FFmpeg çalıştırma hatası" if is_tr else "FFmpeg execution error"
+                self.finished.emit(False, f"{prefix}: {e}", "")
 
 
 class TrimSlider(QSlider):
@@ -566,14 +666,13 @@ class VideoTrimPanel(QWidget):
         row1.setSpacing(8)
 
         # Header
-        title = QLabel("✂ Video Kırp:")
-        title.setStyleSheet("font-weight: bold; color: #fab387;")
-        row1.addWidget(title)
+        self._title_label = QLabel()
+        self._title_label.setStyleSheet("font-weight: bold; color: #fab387;")
+        row1.addWidget(self._title_label)
 
         # In-point (Start)
-        self._set_start_btn = QPushButton("[ Başlangıç Belirle (I)")
+        self._set_start_btn = QPushButton()
         self._set_start_btn.setObjectName("setStartBtn")
-        self._set_start_btn.setToolTip("Mevcut oynatma konumunu başlangıç olarak ayarlar (Kısayol: I)")
         self._set_start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._set_start_btn.clicked.connect(self._set_start_to_current)
         row1.addWidget(self._set_start_btn)
@@ -582,24 +681,21 @@ class VideoTrimPanel(QWidget):
         self._start_label.setObjectName("badge")
         row1.addWidget(self._start_label)
 
-        btn_start_dec = QPushButton("◀")
-        btn_start_dec.setToolTip("Başlangıcı 0.5 sn geri al")
-        btn_start_dec.setFixedWidth(24)
-        btn_start_dec.clicked.connect(lambda: self.adjust_start(-500))
-        row1.addWidget(btn_start_dec)
+        self._btn_start_dec = QPushButton("◀")
+        self._btn_start_dec.setFixedWidth(24)
+        self._btn_start_dec.clicked.connect(lambda: self.adjust_start(-500))
+        row1.addWidget(self._btn_start_dec)
 
-        btn_start_inc = QPushButton("▶")
-        btn_start_inc.setToolTip("Başlangıcı 0.5 sn ileri al")
-        btn_start_inc.setFixedWidth(24)
-        btn_start_inc.clicked.connect(lambda: self.adjust_start(500))
-        row1.addWidget(btn_start_inc)
+        self._btn_start_inc = QPushButton("▶")
+        self._btn_start_inc.setFixedWidth(24)
+        self._btn_start_inc.clicked.connect(lambda: self.adjust_start(500))
+        row1.addWidget(self._btn_start_inc)
 
         row1.addSpacing(12)
 
         # Out-point (End)
-        self._set_end_btn = QPushButton("Bitiş Belirle ] (O)")
+        self._set_end_btn = QPushButton()
         self._set_end_btn.setObjectName("setEndBtn")
-        self._set_end_btn.setToolTip("Mevcut oynatma konumunu bitiş olarak ayarlar (Kısayol: O)")
         self._set_end_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._set_end_btn.clicked.connect(self._set_end_to_current)
         row1.addWidget(self._set_end_btn)
@@ -608,22 +704,20 @@ class VideoTrimPanel(QWidget):
         self._end_label.setObjectName("badge")
         row1.addWidget(self._end_label)
 
-        btn_end_dec = QPushButton("◀")
-        btn_end_dec.setToolTip("Bitişi 0.5 sn geri al")
-        btn_end_dec.setFixedWidth(24)
-        btn_end_dec.clicked.connect(lambda: self.adjust_end(-500))
-        row1.addWidget(btn_end_dec)
+        self._btn_end_dec = QPushButton("◀")
+        self._btn_end_dec.setFixedWidth(24)
+        self._btn_end_dec.clicked.connect(lambda: self.adjust_end(-500))
+        row1.addWidget(self._btn_end_dec)
 
-        btn_end_inc = QPushButton("▶")
-        btn_end_inc.setToolTip("Bitişi 0.5 sn ileri al")
-        btn_end_inc.setFixedWidth(24)
-        btn_end_inc.clicked.connect(lambda: self.adjust_end(500))
-        row1.addWidget(btn_end_inc)
+        self._btn_end_inc = QPushButton("▶")
+        self._btn_end_inc.setFixedWidth(24)
+        self._btn_end_inc.clicked.connect(lambda: self.adjust_end(500))
+        row1.addWidget(self._btn_end_inc)
 
         row1.addSpacing(12)
 
         # Selected Duration badge
-        self._duration_badge = QLabel("Süre: 00:00.0")
+        self._duration_badge = QLabel()
         self._duration_badge.setObjectName("badge")
         self._duration_badge.setStyleSheet("color: #a6e3a1; font-weight: bold;")
         row1.addWidget(self._duration_badge)
@@ -631,12 +725,11 @@ class VideoTrimPanel(QWidget):
         row1.addStretch()
 
         # Close
-        close_btn = QPushButton("✕")
-        close_btn.setToolTip("Kırpma panelini kapat")
-        close_btn.setFixedSize(26, 26)
-        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.close_requested)
-        row1.addWidget(close_btn)
+        self._close_btn = QPushButton("✕")
+        self._close_btn.setFixedSize(26, 26)
+        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._close_btn.clicked.connect(self.close_requested)
+        row1.addWidget(self._close_btn)
 
         main_layout.addLayout(row1)
 
@@ -645,9 +738,8 @@ class VideoTrimPanel(QWidget):
         row2.setSpacing(8)
 
         # Area Crop Toggle Button
-        self._crop_area_btn = QPushButton("📐 Alan Kırp (Genişlik × Yükseklik)")
+        self._crop_area_btn = QPushButton()
         self._crop_area_btn.setObjectName("cropAreaBtn")
-        self._crop_area_btn.setToolTip("Videoda ekrandan genişlik ve yükseklik seçerek kırpma yapmayı sağlar")
         self._crop_area_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._crop_area_btn.clicked.connect(self._toggle_crop_area)
         row2.addWidget(self._crop_area_btn)
@@ -661,11 +753,8 @@ class VideoTrimPanel(QWidget):
 
         # Aspect ratio selector
         self._crop_ratio_combo = QComboBox()
-        self._crop_ratio_combo.addItem("Serbest", None)
-        self._crop_ratio_combo.addItem("16:9 (Yatay)", 16.0 / 9.0)
-        self._crop_ratio_combo.addItem("9:16 (Dikey / Reels)", 9.0 / 16.0)
-        self._crop_ratio_combo.addItem("1:1 (Kare)", 1.0)
-        self._crop_ratio_combo.addItem("4:3 (Standart)", 4.0 / 3.0)
+        for data in (None, 16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 3.0):
+            self._crop_ratio_combo.addItem("", data)
         self._crop_ratio_combo.currentIndexChanged.connect(self._on_ratio_changed)
         self._crop_ratio_combo.setVisible(False)
         row2.addWidget(self._crop_ratio_combo)
@@ -673,30 +762,80 @@ class VideoTrimPanel(QWidget):
         row2.addStretch()
 
         # Preview Selection
-        preview_btn = QPushButton("▶ Seçimi Oynat")
-        preview_btn.setObjectName("actionPreview")
-        preview_btn.setToolTip("Yalnızca seçilen zaman aralığını oynatır")
-        preview_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        preview_btn.clicked.connect(self._on_preview_clicked)
-        row2.addWidget(preview_btn)
+        self._preview_btn = QPushButton()
+        self._preview_btn.setObjectName("actionPreview")
+        self._preview_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._preview_btn.clicked.connect(self._on_preview_clicked)
+        row2.addWidget(self._preview_btn)
 
         # Save Trim / Crop
-        save_btn = QPushButton("💾 Kes ve Kaydet")
-        save_btn.setObjectName("actionSave")
-        save_btn.setToolTip("Seçilen video kesitini (ve varsa kırpılan alanı) yeni bir dosyaya kaydeder")
-        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        save_btn.clicked.connect(self._on_save_clicked)
-        row2.addWidget(save_btn)
+        self._save_btn = QPushButton()
+        self._save_btn.setObjectName("actionSave")
+        self._save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._save_btn.clicked.connect(self._on_save_clicked)
+        row2.addWidget(self._save_btn)
 
         main_layout.addLayout(row2)
+        self.retranslate_ui()
 
-    def _toggle_crop_area(self) -> None:
-        self._crop_area_active = not self._crop_area_active
-        self._crop_area_btn.setProperty("active", "true" if self._crop_area_active else "false")
+    def retranslate_ui(self) -> None:
+        is_tr = get_localization().current_language == "tr"
+        self._title_label.setText("✂ Video Kırp:" if is_tr else "✂ Trim Video:")
+        self._set_start_btn.setText("[ Başlangıç Belirle (I)" if is_tr else "[ Set Start (I)")
+        self._set_start_btn.setToolTip(
+            "Mevcut oynatma konumunu başlangıç olarak ayarlar (Kısayol: I)"
+            if is_tr else "Set current playback position as start point (Shortcut: I)"
+        )
+        self._btn_start_dec.setToolTip("Başlangıcı 0.5 sn geri al" if is_tr else "Move start 0.5s back")
+        self._btn_start_inc.setToolTip("Başlangıcı 0.5 sn ileri al" if is_tr else "Move start 0.5s forward")
+        self._set_end_btn.setText("Bitiş Belirle ] (O)" if is_tr else "Set End ] (O)")
+        self._set_end_btn.setToolTip(
+            "Mevcut oynatma konumunu bitiş olarak ayarlar (Kısayol: O)"
+            if is_tr else "Set current playback position as end point (Shortcut: O)"
+        )
+        self._btn_end_dec.setToolTip("Bitişi 0.5 sn geri al" if is_tr else "Move end 0.5s back")
+        self._btn_end_inc.setToolTip("Bitişi 0.5 sn ileri al" if is_tr else "Move end 0.5s forward")
+        self._close_btn.setToolTip("Kırpma panelini kapat" if is_tr else "Close trim panel")
+        self._crop_area_btn.setText(
+            "📐 Alan Kırp (Genişlik × Yükseklik)" if is_tr else "📐 Crop Area (Width × Height)"
+        )
+        self._crop_area_btn.setToolTip(
+            "Videoda ekrandan genişlik ve yükseklik seçerek kırpma yapmayı sağlar"
+            if is_tr else "Select a rectangular area on screen to crop the video"
+        )
+        ratio_labels = (
+            ("Serbest", "16:9 (Yatay)", "9:16 (Dikey / Reels)", "1:1 (Kare)", "4:3 (Standart)")
+            if is_tr
+            else ("Free", "16:9 (Landscape)", "9:16 (Vertical / Reels)", "1:1 (Square)", "4:3 (Standard)")
+        )
+        for i, text in enumerate(ratio_labels):
+            self._crop_ratio_combo.setItemText(i, text)
+        self._preview_btn.setText("▶ Seçimi Oynat" if is_tr else "▶ Preview")
+        self._preview_btn.setToolTip(
+            "Yalnızca seçilen zaman aralığını oynatır" if is_tr else "Play only the selected time range"
+        )
+        self._save_btn.setText("💾 Kes ve Kaydet" if is_tr else "💾 Trim & Save")
+        self._save_btn.setToolTip(
+            "Seçilen video kesitini (ve varsa kırpılan alanı) yeni bir dosyaya kaydeder"
+            if is_tr else "Save selected video clip (and optional crop area) as a new file"
+        )
+        duration = max(0, self._end_ms - self._start_ms)
+        dur_prefix = "Süre" if is_tr else "Duration"
+        self._duration_badge.setText(f"{dur_prefix}: {self._format_time(duration)}")
+
+    def set_crop_area_active(self, active: bool) -> None:
+        """Programmatically sync crop area toggle state (e.g. if video size isn't ready)."""
+        self._crop_area_active = active
+        self._crop_area_btn.setProperty("active", "true" if active else "false")
         self._crop_area_btn.style().unpolish(self._crop_area_btn)
         self._crop_area_btn.style().polish(self._crop_area_btn)
-        self._crop_size_label.setVisible(self._crop_area_active)
-        self._crop_ratio_combo.setVisible(self._crop_area_active)
+        self._crop_size_label.setVisible(active)
+        self._crop_ratio_combo.setVisible(active)
+        if not active:
+            self._current_crop_box = None
+
+    def _toggle_crop_area(self) -> None:
+        self.set_crop_area_active(not self._crop_area_active)
         self.crop_area_toggled.emit(self._crop_area_active)
 
     def _on_ratio_changed(self, index: int) -> None:
@@ -732,16 +871,13 @@ class VideoTrimPanel(QWidget):
 
     def reset_for_video(self, duration_ms: int) -> None:
         """Reset markers for newly loaded video."""
-        self._duration_ms = duration_ms
+        self._duration_ms = max(0, duration_ms)
         self._start_ms = 0
-        self._end_ms = duration_ms
-        self._crop_area_active = False
-        self._crop_area_btn.setProperty("active", "false")
-        self._crop_area_btn.style().unpolish(self._crop_area_btn)
-        self._crop_area_btn.style().polish(self._crop_area_btn)
-        self._crop_size_label.setVisible(False)
-        self._crop_ratio_combo.setVisible(False)
-        self._current_crop_box = None
+        self._end_ms = self._duration_ms
+        self._crop_ratio_combo.blockSignals(True)
+        self._crop_ratio_combo.setCurrentIndex(0)
+        self._crop_ratio_combo.blockSignals(False)
+        self.set_crop_area_active(False)
         self._update_display()
 
     def _set_start_to_current(self) -> None:
@@ -771,16 +907,25 @@ class VideoTrimPanel(QWidget):
         self._start_label.setText(self._format_time(self._start_ms))
         self._end_label.setText(self._format_time(self._end_ms))
         duration = max(0, self._end_ms - self._start_ms)
-        self._duration_badge.setText(f"Süre: {self._format_time(duration)}")
+        dur_prefix = "Süre" if get_localization().current_language == "tr" else "Duration"
+        self._duration_badge.setText(f"{dur_prefix}: {self._format_time(duration)}")
         self.range_changed.emit(self._start_ms, self._end_ms)
 
     def _on_preview_clicked(self) -> None:
+        if self._end_ms <= self._start_ms:
+            return
         self.preview_requested.emit(self._start_ms, self._end_ms)
 
     def _on_save_clicked(self) -> None:
+        if self._end_ms <= self._start_ms:
+            return
         start_sec = self._start_ms / 1000.0
         end_sec = self._end_ms / 1000.0
-        crop_box = self._current_crop_box if self._crop_area_active else None
+        crop_box = None
+        if self._crop_area_active and self._current_crop_box is not None:
+            _, _, cw, ch = self._current_crop_box
+            if cw >= 2 and ch >= 2:
+                crop_box = self._current_crop_box
         self.save_requested.emit(start_sec, end_sec, crop_box)
 
     @property

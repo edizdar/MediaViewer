@@ -2,6 +2,7 @@ package com.eroldizdar.mediaviewer
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -72,9 +73,7 @@ class MainActivity : ComponentActivity() {
                                     true
                                 } else {
                                     val canonical = viewModel.repository.findCanonicalMediaStoreUri(this@MainActivity, item) ?: item.uri
-                                    val cursor = contentResolver.query(canonical, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
-                                    val count = cursor?.count ?: 0
-                                    cursor?.close()
+                                    val count = contentResolver.query(canonical, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0
                                     count > 0
                                 }
                             } catch (_: Exception) {
@@ -117,6 +116,36 @@ class MainActivity : ComponentActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                } else if (result.resultCode != Activity.RESULT_CANCELED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    // Custom OEM result codes for batch delete: verify which items were actually removed
+                    lifecycleScope.launch {
+                        val actuallyDeleted = withContext(Dispatchers.IO) {
+                            consentedItems.filter { target ->
+                                try {
+                                    val p = target.path
+                                    if (p != null && File(p).exists()) {
+                                        false
+                                    } else {
+                                        val canonical = viewModel.repository.findCanonicalMediaStoreUri(this@MainActivity, target) ?: target.uri
+                                        val count = contentResolver.query(canonical, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0
+                                        count == 0
+                                    }
+                                } catch (_: Exception) {
+                                    true
+                                }
+                            }
+                        }
+                        if (actuallyDeleted.isNotEmpty()) {
+                            viewModel.onItemsDeleted(this@MainActivity, actuallyDeleted)
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.batch_delete_success, actuallyDeleted.size),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, getString(R.string.delete_failed), Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }
@@ -129,6 +158,8 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, getString(R.string.delete_success), Toast.LENGTH_SHORT).show()
                 }
                 is DeleteRequestResult.NeedsUserConsent -> {
+                    viewModel.pendingDeleteItems = emptyList()
+                    viewModel.pendingRemainingDeleteItems = emptyList()
                     viewModel.pendingDeleteItem = itemToDelete
                     try {
                         deleteLauncher.launch(
@@ -163,6 +194,7 @@ class MainActivity : ComponentActivity() {
                     if (result.alreadyDeleted.isNotEmpty()) {
                         viewModel.onItemsDeleted(this@MainActivity, result.alreadyDeleted)
                     }
+                    viewModel.pendingDeleteItem = null
                     viewModel.pendingDeleteItems = result.consentItems
                     viewModel.pendingRemainingDeleteItems = result.remainingItems
                     try {
@@ -196,7 +228,9 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
-        handleIntent(intent)
+        if (!viewModel.handledInitialIntent) {
+            handleIntent(intent)
+        }
 
         setContent {
             val currentLang by LanguageManager.currentLanguageState
@@ -215,7 +249,7 @@ class MainActivity : ComponentActivity() {
                         ) { isViewing ->
                             val state = viewerState
                             if (isViewing && state != null) {
-                                key(state.items.size, state.items.firstOrNull()?.uriString) {
+                                key(state.sessionId, state.items.size, state.items.firstOrNull()?.uriString) {
                                     MediaViewerScreen(
                                         items = state.items,
                                         initialIndex = state.initialIndex,
@@ -254,6 +288,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        LanguageManager.applyLocale(this, LanguageManager.currentLanguageState.value)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -261,8 +300,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val uri = intent?.data
+        val uri = intent?.data ?: intent?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
         if (intent?.action == Intent.ACTION_VIEW && uri != null) {
+            viewModel.handledInitialIntent = true
             viewModel.openExternalUri(this, uri)
         }
     }

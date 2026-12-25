@@ -1,5 +1,5 @@
 # PROJE HAFIZASI — Media Viewer
-Son güncelleme: 2026-12-22 | Sürüm: v1.6.0 | Branch: main
+Son güncelleme: 2026-12-25 | Sürüm: v1.6.1 | Branch: main
 
 ## 1. Amaç
 Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, animasyon, video, ses ve IPTV/RTSP/M3U yayınlarını görüntüleyen hızlı ve taşınabilir medya uygulaması. Geliştirici: Erol Dizdar (https://www.eroldizdar.tr). Lisans: MIT.

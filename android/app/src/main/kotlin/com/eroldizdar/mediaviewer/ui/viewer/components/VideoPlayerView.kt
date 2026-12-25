@@ -1,15 +1,13 @@
 package com.eroldizdar.mediaviewer.ui.viewer.components
 
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.media.AudioManager
-import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
+import android.view.KeyEvent as AndroidKeyEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
@@ -20,20 +18,12 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,9 +35,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCut
@@ -58,9 +50,6 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,10 +62,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.ui.text.style.TextAlign
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,39 +71,61 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.eroldizdar.mediaviewer.BuildConfig
+import com.eroldizdar.mediaviewer.R
 import com.eroldizdar.mediaviewer.data.StreamManager
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
-import com.eroldizdar.mediaviewer.ui.theme.AccentGreen
 import com.eroldizdar.mediaviewer.ui.theme.AccentRed
 import com.eroldizdar.mediaviewer.ui.theme.DarkSurface
 import com.eroldizdar.mediaviewer.ui.theme.OverlayDark
 import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
 import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
+import com.eroldizdar.mediaviewer.util.ImageEditor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -135,15 +142,17 @@ fun VideoPlayerView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val activity = context as? Activity
+    val scope = rememberCoroutineScope()
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val activity = remember(context) { context.findActivity() }
+    val currentOnToggleControls by rememberUpdatedState(onToggleControls)
 
     val isRtsp = item.uriString.startsWith("rtsp://", ignoreCase = true)
     val isNetworkStream = item.uriString.startsWith("http://", ignoreCase = true) ||
-            item.uriString.startsWith("https://", ignoreCase = true) ||
-            isRtsp
+        item.uriString.startsWith("https://", ignoreCase = true) ||
+        isRtsp
 
-    val bufferMode = remember { StreamManager.getBufferMode(context) }
+    val bufferMode = remember(item.uriString) { StreamManager.getBufferMode(context) }
 
     // ExoPlayer instance configured with network latency tuning, cross-protocol redirects, and custom HTTP data source
     val exoPlayer = remember {
@@ -157,7 +166,7 @@ fun VideoPlayerView(
             .build()
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/${com.eroldizdar.mediaviewer.BuildConfig.VERSION_NAME}")
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 MediaViewer/${BuildConfig.VERSION_NAME}")
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
@@ -167,13 +176,13 @@ fun VideoPlayerView(
 
         // Prefer FFmpeg software audio decoder (AC3 / E-AC3 / DTS / TrueHD etc.) and fall back between decoders.
         // Many TV boxes/phones have no hardware decoder for these codecs, which results in silent video.
-        val renderersFactory = androidx.media3.exoplayer.DefaultRenderersFactory(context)
+        val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-            .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
-        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
-            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
         ExoPlayer.Builder(context, renderersFactory)
@@ -186,33 +195,57 @@ fun VideoPlayerView(
             }
     }
 
-    var isPlaying by remember { mutableStateOf(false) }
-    var currentPosition by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var playerErrorMessage by remember { mutableStateOf<String?>(null) }
-    var isLiveStream by remember(item.uriString) { mutableStateOf(isRtsp || item.uriString.contains(".m3u8", ignoreCase = true)) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var isPlaying by remember(item.uriString) { mutableStateOf(false) }
+    var currentPosition by remember(item.uriString) { mutableLongStateOf(0L) }
+    var duration by remember(item.uriString) { mutableLongStateOf(0L) }
+    var isSeeking by remember(item.uriString) { mutableStateOf(false) }
+    var isBuffering by remember(item.uriString) { mutableStateOf(true) }
+    var playerErrorMessage by remember(item.uriString) { mutableStateOf<String?>(null) }
+    var isLiveStream by remember(item.uriString) {
+        mutableStateOf(isRtsp || (isNetworkStream && item.uriString.contains(".m3u8", ignoreCase = true)))
+    }
+    var playbackSpeed by remember(item.uriString) { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
-    // Quality selection states
-    var showQualityMenu by remember { mutableStateOf(false) }
-    var selectedQualityLabel by remember { mutableStateOf("Otomatik") }
+    // Quality selection states (stable key + compact chip text)
+    var showQualityMenu by remember(item.uriString) { mutableStateOf(false) }
+    var selectedQualityKey by remember(item.uriString) { mutableStateOf("AUTO") }
 
-    // PlayerView reference for snapshot capture
-    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    // Non-state holder for PlayerView to avoid triggering recompositions on AndroidView update
+    val playerViewHolder = remember { arrayOfNulls<PlayerView>(1) }
+
+    // Brightness restore tracking so window brightness override never leaks after leaving video
+    val originalBrightness = remember(activity) { activity?.window?.attributes?.screenBrightness }
+    var brightnessModified by remember { mutableStateOf(false) }
+
+    DisposableEffect(activity) {
+        onDispose {
+            if (brightnessModified && activity != null && originalBrightness != null) {
+                try {
+                    val params = activity.window.attributes
+                    params.screenBrightness = originalBrightness
+                    activity.window.attributes = params
+                } catch (_: Exception) {}
+            }
+        }
+    }
 
     // Gesture HUD states
     var showBrightnessHud by remember { mutableStateOf(false) }
     var brightnessPercent by remember { mutableIntStateOf(50) }
     var showVolumeHud by remember { mutableStateOf(false) }
     var volumePercent by remember { mutableIntStateOf(50) }
-    var seekNoticeText by remember { mutableStateOf<String?>(null) }
-    var showSpeedMenu by remember { mutableStateOf(false) }
+    var seekNotice by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var seekNoticeSeq by remember { mutableLongStateOf(0L) }
+    var showSpeedMenu by remember(item.uriString) { mutableStateOf(false) }
+    var lastHandledCommandId by remember { mutableLongStateOf(-1L) }
 
-    // Handle TV remote playback commands (Play/Pause, Seek +/-10s, Quality menu)
-    LaunchedEffect(remoteCommand, isCurrentPage) {
+    // Handle TV remote playback commands (Play/Pause, Pause, Seek +/-10s, Quality menu)
+    LaunchedEffect(remoteCommand, isCurrentPage, item.uriString) {
         if (!isCurrentPage || remoteCommand == null) return@LaunchedEffect
+        if (remoteCommand.first == lastHandledCommandId) return@LaunchedEffect
+        lastHandledCommandId = remoteCommand.first
+
         when (remoteCommand.second) {
             "PLAY_PAUSE" -> {
                 if (exoPlayer.isPlaying) {
@@ -220,7 +253,7 @@ fun VideoPlayerView(
                 } else {
                     playerErrorMessage = null
                     if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                        exoPlayer.seekTo(0)
+                        exoPlayer.seekTo(0L)
                     }
                     if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
                         exoPlayer.prepare()
@@ -228,20 +261,31 @@ fun VideoPlayerView(
                     exoPlayer.play()
                 }
             }
+            "PAUSE" -> {
+                exoPlayer.pause()
+            }
             "SEEK_FORWARD" -> {
-                if (!isLiveStream && duration > 0) {
-                    val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(duration)
-                    exoPlayer.seekTo(target)
-                    currentPosition = target
-                    seekNoticeText = "+10 sn"
+                if (!isLiveStream) {
+                    val effectiveDuration = exoPlayer.duration.takeIf { it > 0L } ?: duration
+                    if (effectiveDuration > 0L) {
+                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(effectiveDuration)
+                        exoPlayer.seekTo(target)
+                        currentPosition = target
+                        seekNoticeSeq++
+                        seekNotice = seekNoticeSeq to context.getString(R.string.seek_forward_10s)
+                    }
                 }
             }
             "SEEK_BACKWARD" -> {
-                if (!isLiveStream && duration > 0) {
-                    val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                    exoPlayer.seekTo(target)
-                    currentPosition = target
-                    seekNoticeText = "-10 sn"
+                if (!isLiveStream) {
+                    val effectiveDuration = exoPlayer.duration.takeIf { it > 0L } ?: duration
+                    if (effectiveDuration > 0L) {
+                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                        currentPosition = target
+                        seekNoticeSeq++
+                        seekNotice = seekNoticeSeq to context.getString(R.string.seek_backward_10s)
+                    }
                 }
             }
             "QUALITY_MENU" -> {
@@ -250,14 +294,40 @@ fun VideoPlayerView(
         }
     }
 
-    // Load media item into player only when this page becomes active (prevents 3 simultaneous decoders/streams)
+    // Load media item into player only when this page becomes active (prevents simultaneous decoders/streams)
     var preparedUri by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(item.uriString, isCurrentPage) {
         if (!isCurrentPage) {
+            exoPlayer.playWhenReady = false
             exoPlayer.pause()
+            if (isNetworkStream || isLiveStream) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                preparedUri = null
+            }
+            if (brightnessModified && activity != null && originalBrightness != null) {
+                try {
+                    val params = activity.window.attributes
+                    params.screenBrightness = originalBrightness
+                    activity.window.attributes = params
+                    brightnessModified = false
+                } catch (_: Exception) {}
+            }
             return@LaunchedEffect
         }
         if (preparedUri != item.uriString) {
+            playerErrorMessage = null
+            isBuffering = true
+            currentPosition = 0L
+            duration = 0L
+            playbackSpeed = 1.0f
+            selectedQualityKey = "AUTO"
+            exoPlayer.playbackParameters = PlaybackParameters(1.0f)
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearVideoSizeConstraints()
+                .build()
+
             val uri = item.uri
             if (isRtsp) {
                 // Force TCP transport for RTSP to prevent packet loss over lossy Wi-Fi/mobile networks
@@ -281,6 +351,7 @@ fun VideoPlayerView(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.playWhenReady = false
                 exoPlayer.pause()
             }
         }
@@ -290,17 +361,17 @@ fun VideoPlayerView(
         }
     }
 
-    // Listen to player state
-    DisposableEffect(exoPlayer) {
+    // Listen to player state (keyed on item.uriString so listener always binds to current state delegates)
+    DisposableEffect(exoPlayer, item.uriString) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                val causeMsg = error.cause?.message ?: error.message ?: "Akışa bağlanılamadı"
-                playerErrorMessage = "Yayın bağlantı hatası: $causeMsg"
+                val causeMsg = error.cause?.message ?: error.message ?: context.getString(R.string.stream_error_generic)
+                playerErrorMessage = context.getString(R.string.stream_error_detail, causeMsg)
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -309,23 +380,35 @@ fun VideoPlayerView(
                     playerErrorMessage = null
                     val d = exoPlayer.duration
                     duration = d.coerceAtLeast(0L)
-                    isLiveStream = exoPlayer.isCurrentMediaItemLive || isRtsp || d <= 0L
+                    isLiveStream = exoPlayer.isCurrentMediaItemLive || isRtsp || (isNetworkStream && d <= 0L)
+                } else if (state == Player.STATE_ENDED && duration > 0L) {
+                    currentPosition = duration
                 }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+        }
+    }
+
+    // Cleanly detach surface before releasing ExoPlayer on final disposal
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            playerViewHolder[0]?.player = null
+            playerViewHolder[0] = null
             exoPlayer.release()
         }
     }
 
     // Position update loop
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, item.uriString) {
         while (isPlaying) {
-            currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (!isSeeking) {
+                currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
             val d = exoPlayer.duration
-            if (d > 0) duration = d
+            if (d > 0L) duration = d
             delay(500)
         }
     }
@@ -335,43 +418,57 @@ fun VideoPlayerView(
             .fillMaxSize()
             .background(Color.Black)
             // Gesture handling: Tap, Double tap, Vertical drags
-            .pointerInput(Unit) {
+            .pointerInput(item.uriString) {
                 detectTapGestures(
-                    onTap = { onToggleControls() },
+                    onTap = { currentOnToggleControls() },
                     onDoubleTap = { offset ->
                         if (!isLiveStream) {
                             val isLeft = offset.x < size.width / 2
                             if (isLeft) {
-                                val newPos = (exoPlayer.currentPosition - 10000).coerceAtLeast(0L)
+                                val newPos = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
                                 exoPlayer.seekTo(newPos)
                                 currentPosition = newPos
-                                seekNoticeText = "⏪ -10s"
+                                seekNoticeSeq++
+                                seekNotice = seekNoticeSeq to "⏪ ${context.getString(R.string.seek_backward_10s)}"
                             } else {
-                                val newPos = (exoPlayer.currentPosition + 10000).coerceAtMost(duration)
+                                val effectiveDuration = exoPlayer.duration.takeIf { it > 0L } ?: duration
+                                val newPos = if (effectiveDuration > 0L) {
+                                    (exoPlayer.currentPosition + 10_000L).coerceAtMost(effectiveDuration)
+                                } else {
+                                    (exoPlayer.currentPosition + 10_000L).coerceAtLeast(0L)
+                                }
                                 exoPlayer.seekTo(newPos)
                                 currentPosition = newPos
-                                seekNoticeText = "⏩ +10s"
+                                seekNoticeSeq++
+                                seekNotice = seekNoticeSeq to "⏩ ${context.getString(R.string.seek_forward_10s)}"
                             }
                         }
                     }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(activity, audioManager) {
+                var volumeFloat = 0f
+                var dragIsLeft = true
                 detectVerticalDragGestures(
                     onDragStart = { offset ->
-                        val isLeft = offset.x < size.width / 2
-                        if (isLeft) {
+                        dragIsLeft = offset.x < size.width / 2
+                        if (dragIsLeft) {
                             showBrightnessHud = true
                             activity?.let { act ->
                                 val curBright = act.window.attributes.screenBrightness
-                                val initial = if (curBright < 0) 0.5f else curBright
-                                brightnessPercent = (initial * 100).toInt()
+                                val initial = if (curBright < 0f) 0.5f else curBright
+                                brightnessPercent = (initial * 100f).toInt().coerceIn(1, 100)
                             }
                         } else {
-                            showVolumeHud = true
-                            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            volumePercent = ((cur.toFloat() / max) * 100).toInt()
+                            audioManager?.let { am ->
+                                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                if (max > 0) {
+                                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    volumeFloat = cur.toFloat()
+                                    volumePercent = ((cur.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                    showVolumeHud = true
+                                }
+                            }
                         }
                     },
                     onDragEnd = {
@@ -384,49 +481,70 @@ fun VideoPlayerView(
                     },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
-                        val isLeft = change.position.x < size.width / 2
-                        val delta = -dragAmount / size.height
+                        if (size.height <= 0 || !dragAmount.isFinite()) return@detectVerticalDragGestures
+                        val delta = -dragAmount / size.height.toFloat()
 
-                        if (isLeft) {
+                        if (dragIsLeft) {
                             activity?.let { act ->
                                 val params = act.window.attributes
-                                val cur = if (params.screenBrightness < 0) 0.5f else params.screenBrightness
+                                val cur = if (params.screenBrightness < 0f) 0.5f else params.screenBrightness
                                 val next = (cur + delta).coerceIn(0.01f, 1.0f)
                                 params.screenBrightness = next
                                 act.window.attributes = params
-                                brightnessPercent = (next * 100).toInt()
+                                brightnessModified = true
+                                brightnessPercent = (next * 100f).toInt().coerceIn(1, 100)
                                 showBrightnessHud = true
                             }
                         } else {
-                            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            val step = (delta * max).toInt()
-                            val next = (cur + step).coerceIn(0, max)
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                            volumePercent = ((next.toFloat() / max) * 100).toInt()
-                            showVolumeHud = true
+                            audioManager?.let { am ->
+                                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                if (max > 0) {
+                                    volumeFloat = (volumeFloat + delta * max.toFloat()).coerceIn(0f, max.toFloat())
+                                    val next = volumeFloat.toInt().coerceIn(0, max)
+                                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    if (next != cur) {
+                                        am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                    }
+                                    volumePercent = ((volumeFloat / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                    showVolumeHud = true
+                                }
+                            }
                         }
                     }
                 )
             }
     ) {
-        // AndroidView holding PlayerView
+        // AndroidView holding PlayerView (non-focusable so Android TV D-pad stays in Compose hierarchy)
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
                     this.resizeMode = resizeMode
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    playerViewRef = this
+                    playerViewHolder[0] = this
                 }
             },
             update = { playerView ->
-                playerView.resizeMode = resizeMode
-                playerViewRef = playerView
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+                if (playerView.resizeMode != resizeMode) {
+                    playerView.resizeMode = resizeMode
+                }
+                playerViewHolder[0] = playerView
+            },
+            onRelease = { playerView ->
+                playerView.player = null
+                if (playerViewHolder[0] === playerView) {
+                    playerViewHolder[0] = null
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -459,13 +577,13 @@ fun VideoPlayerView(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "⚠️ Akış Bağlantı Hatası",
+                        text = "⚠️ " + stringResource(R.string.stream_error_title),
                         color = AccentRed,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
                     Text(
-                        text = playerErrorMessage ?: "Yayın sunucusuna bağlanılamadı.",
+                        text = playerErrorMessage ?: stringResource(R.string.stream_error_generic),
                         color = TextSecondary,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
@@ -482,13 +600,13 @@ fun VideoPlayerView(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Yeniden Bağlan")
+                        Text(stringResource(R.string.reconnect))
                     }
                 }
             }
         }
 
-        // Live Stream Badge (CANLI)
+        // Live Stream Badge
         if (isLiveStream) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -508,7 +626,7 @@ fun VideoPlayerView(
                             .background(AccentRed, CircleShape)
                     )
                     Text(
-                        text = "CANLI YAYIN",
+                        text = stringResource(R.string.live_badge),
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
@@ -566,7 +684,7 @@ fun VideoPlayerView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Default.VolumeUp,
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(24.dp)
@@ -582,11 +700,13 @@ fun VideoPlayerView(
             }
         }
 
-        // Double Tap Seek Notice
-        seekNoticeText?.let { text ->
-            LaunchedEffect(text) {
+        // Double Tap / Remote Seek Notice
+        seekNotice?.let { (seq, text) ->
+            LaunchedEffect(seq) {
                 delay(700)
-                seekNoticeText = null
+                if (seekNotice?.first == seq) {
+                    seekNotice = null
+                }
             }
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -618,10 +738,11 @@ fun VideoPlayerView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // Seekbar & Time Row (if not a pure live stream without duration)
-                    if (!isLiveStream || duration > 0) {
+                    if (!isLiveStream || duration > 0L) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -635,13 +756,18 @@ fun VideoPlayerView(
                             )
 
                             Slider(
-                                value = if (duration > 0) currentPosition.toFloat() / duration else 0f,
+                                value = if (duration > 0L) {
+                                    (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                                } else 0f,
                                 onValueChange = { fraction ->
-                                    currentPosition = (fraction * duration).toLong()
+                                    isSeeking = true
+                                    currentPosition = (fraction.coerceIn(0f, 1f) * duration).toLong()
                                 },
                                 onValueChangeFinished = {
                                     exoPlayer.seekTo(currentPosition)
+                                    isSeeking = false
                                 },
+                                enabled = duration > 0L,
                                 colors = SliderDefaults.colors(
                                     thumbColor = AccentBlue,
                                     activeTrackColor = AccentBlue,
@@ -665,279 +791,322 @@ fun VideoPlayerView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "🔴 Canlı Yayın Akışı (${StreamManager.inferStreamType(item.uriString)})",
+                                text = "🔴 " + stringResource(R.string.live_stream_bar, StreamManager.inferStreamType(item.uriString)),
                                 color = AccentRed,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (bufferMode == "LOW_LATENCY") "⚡ Düşük Gecikme" else "🛡️ Kararlı Tampon",
+                                text = if (bufferMode == "LOW_LATENCY") {
+                                    "⚡ " + stringResource(R.string.stream_buffer_low_short)
+                                } else {
+                                    "🛡️ " + stringResource(R.string.stream_buffer_balanced_short)
+                                },
                                 color = AccentCyan,
                                 fontSize = 11.sp
                             )
                         }
                     }
 
-                    // Action Buttons Row
-                    val controlKeyNav = Modifier.onKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown) {
-                            when (event.nativeKeyEvent.keyCode) {
-                                AndroidKeyEvent.KEYCODE_DPAD_UP -> {
-                                    onDpadUpFromControls()
-                                    true
-                                }
-                                AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    onDpadDownFromControls()
-                                    true
-                                }
-                                else -> false
-                            }
+                    val primaryRowKeyNav = Modifier.onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_UP
+                        ) {
+                            onDpadUpFromControls()
+                            true
                         } else false
                     }
 
+                    val secondaryRowKeyNav = Modifier.onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN
+                        ) {
+                            onDpadDownFromControls()
+                            true
+                        } else false
+                    }
+
+                    // Row 1: Primary Playback Transport Controls (always centered, never overflows on narrow phones)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Aspect ratio mode toggle
+                        if (!isLiveStream) {
                             VideoControlFocusButton(
                                 onClick = {
-                                    resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    } else {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
+                                    val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    exoPlayer.seekTo(target)
+                                    currentPosition = target
                                 },
-                                modifier = controlKeyNav
+                                modifier = primaryRowKeyNav
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.FitScreen,
-                                    contentDescription = "Görünüm Modu",
-                                    tint = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) AccentCyan else Color.White
+                                    imageVector = Icons.Default.FastRewind,
+                                    contentDescription = stringResource(R.string.seek_backward_10s),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
+                        }
 
-                            // Snapshot / Anlık Görüntü Yakala
+                        var playFocused by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = CircleShape,
+                            color = AccentBlue,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .border(
+                                    width = if (playFocused) 3.dp else 0.dp,
+                                    color = if (playFocused) AccentCyan else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (isPlaying) {
+                                        exoPlayer.pause()
+                                    } else {
+                                        playerErrorMessage = null
+                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            exoPlayer.seekTo(0L)
+                                        }
+                                        if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
+                                            exoPlayer.prepare()
+                                        }
+                                        exoPlayer.play()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .then(if (playPauseFocusRequester != null) Modifier.focusRequester(playPauseFocusRequester) else Modifier)
+                                    .then(primaryRowKeyNav)
+                                    .onFocusChanged { playFocused = it.isFocused }
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = stringResource(if (isPlaying) R.string.pause else R.string.play),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        if (!isLiveStream) {
                             VideoControlFocusButton(
                                 onClick = {
-                                    playerViewRef?.let { pv ->
-                                        captureVideoFrame(context, pv) { bmp ->
-                                            if (bmp != null) {
-                                                saveBitmapToGallery(context, bmp)
-                                            } else {
-                                                Toast.makeText(context, "Kare yakalanamadı", Toast.LENGTH_SHORT).show()
+                                    val effectiveDuration = exoPlayer.duration.takeIf { it > 0L } ?: duration
+                                    val target = if (effectiveDuration > 0L) {
+                                        (exoPlayer.currentPosition + 10_000L).coerceAtMost(effectiveDuration)
+                                    } else {
+                                        (exoPlayer.currentPosition + 10_000L).coerceAtLeast(0L)
+                                    }
+                                    exoPlayer.seekTo(target)
+                                    currentPosition = target
+                                },
+                                modifier = primaryRowKeyNav
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FastForward,
+                                    contentDescription = stringResource(R.string.seek_forward_10s),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        } else {
+                            VideoControlFocusButton(
+                                onClick = {
+                                    playerErrorMessage = null
+                                    exoPlayer.seekToDefaultPosition()
+                                    exoPlayer.prepare()
+                                    exoPlayer.play()
+                                    Toast.makeText(context, context.getString(R.string.stream_refreshed), Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = primaryRowKeyNav
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = stringResource(R.string.refresh),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Secondary Tools (horizontally scrollable on ultra-narrow screens)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Aspect ratio mode toggle
+                        VideoControlFocusButton(
+                            onClick = {
+                                resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                            },
+                            modifier = secondaryRowKeyNav
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FitScreen,
+                                contentDescription = stringResource(R.string.aspect_mode),
+                                tint = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) AccentCyan else Color.White
+                            )
+                        }
+
+                        // Snapshot / Capture video frame asynchronously on Dispatchers.IO
+                        VideoControlFocusButton(
+                            onClick = {
+                                playerViewHolder[0]?.let { pv ->
+                                    captureVideoFrame(pv) { bmp ->
+                                        if (bmp != null) {
+                                            val job = scope.launch {
+                                                try {
+                                                    val safeBaseName = item.name
+                                                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                        .trim('_')
+                                                        .ifBlank { "VideoFrame" }
+                                                    val savedUri = ImageEditor.saveBitmap(context, bmp, safeBaseName, "_frame")
+                                                    if (savedUri != null) {
+                                                        Toast.makeText(context, context.getString(R.string.snapshot_saved), Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(context, context.getString(R.string.snapshot_failed), Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, context.getString(R.string.snapshot_failed), Toast.LENGTH_SHORT).show()
+                                                } finally {
+                                                    if (!bmp.isRecycled) bmp.recycle()
+                                                }
                                             }
+                                            if (job.isCancelled && !bmp.isRecycled) {
+                                                bmp.recycle()
+                                            }
+                                        } else {
+                                            Toast.makeText(context, context.getString(R.string.snapshot_failed), Toast.LENGTH_SHORT).show()
                                         }
                                     }
-                                },
-                                modifier = controlKeyNav
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CameraAlt,
-                                    contentDescription = "Anlık Kareyi Kaydet",
-                                    tint = Color.White
-                                )
-                            }
-
-                            // Quality Selector Button
-                            Box {
-                                var qualityFocused by remember { mutableStateOf(false) }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selectedQualityLabel != "Otomatik") AccentBlue else DarkSurface,
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp)
-                                        .border(
-                                            width = if (qualityFocused) 2.dp else 0.dp,
-                                            color = if (qualityFocused) AccentCyan else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .then(controlKeyNav)
-                                            .onFocusChanged { qualityFocused = it.isFocused }
-                                            .clickable { showQualityMenu = true }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.HighQuality,
-                                            contentDescription = "Kalite",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = selectedQualityLabel,
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
                                 }
+                            },
+                            modifier = secondaryRowKeyNav
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = stringResource(R.string.capture_frame),
+                                tint = Color.White
+                            )
+                        }
 
-                                DropdownMenu(
-                                    expanded = showQualityMenu,
-                                    onDismissRequest = { showQualityMenu = false }
-                                ) {
-                                    val qualities = listOf(
-                                        "Otomatik" to (0 to 0),
-                                        "1080p (Full HD)" to (1920 to 1080),
-                                        "720p (HD)" to (1280 to 720),
-                                        "480p (SD)" to (854 to 480),
-                                        "360p (Düşük)" to (640 to 360)
+                        // Quality Selector Button
+                        val autoLabel = stringResource(R.string.quality_auto)
+                        val lowLabel = stringResource(R.string.quality_low)
+                        val qualityChipText = when (selectedQualityKey) {
+                            "AUTO" -> autoLabel
+                            else -> selectedQualityKey
+                        }
+                        Box {
+                            var qualityFocused by remember { mutableStateOf(false) }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selectedQualityKey != "AUTO") AccentBlue else DarkSurface,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .border(
+                                        width = if (qualityFocused) 2.dp else 0.dp,
+                                        color = if (qualityFocused) AccentCyan else Color.Transparent,
+                                        shape = RoundedCornerShape(8.dp)
                                     )
-                                    qualities.forEach { (label, dim) ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = label,
-                                                    fontWeight = if (selectedQualityLabel == label) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (selectedQualityLabel == label) AccentBlue else Color.White
-                                                )
-                                            },
-                                            onClick = {
-                                                selectedQualityLabel = label
-                                                val (w, h) = dim
-                                                val params = if (w == 0 && h == 0) {
-                                                    exoPlayer.trackSelectionParameters.buildUpon()
-                                                        .clearVideoSizeConstraints()
-                                                        .build()
-                                                } else {
-                                                    exoPlayer.trackSelectionParameters.buildUpon()
-                                                        .setMaxVideoSize(w, h)
-                                                        .build()
-                                                }
-                                                exoPlayer.trackSelectionParameters = params
-                                                showQualityMenu = false
-                                                Toast.makeText(context, "Kalite: $label", Toast.LENGTH_SHORT).show()
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Video Trim button (only if not live)
-                            if (!isLiveStream && onTrimClicked != null) {
-                                VideoControlFocusButton(
-                                    onClick = { onTrimClicked.invoke(duration) },
-                                    modifier = controlKeyNav
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .then(secondaryRowKeyNav)
+                                        .onFocusChanged { qualityFocused = it.isFocused }
+                                        .clickable { showQualityMenu = true }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.ContentCut,
-                                        contentDescription = "Videoyu Kırp",
-                                        tint = Color.White
+                                        imageVector = Icons.Default.HighQuality,
+                                        contentDescription = stringResource(R.string.stream_quality),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = qualityChipText,
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showQualityMenu,
+                                onDismissRequest = { showQualityMenu = false }
+                            ) {
+                                val qualities = listOf(
+                                    Triple("AUTO", autoLabel, 0 to 0),
+                                    Triple("1080p", "1080p (Full HD)", 1920 to 1080),
+                                    Triple("720p", "720p (HD)", 1280 to 720),
+                                    Triple("480p", "480p (SD)", 854 to 480),
+                                    Triple("360p", lowLabel, 640 to 360)
+                                )
+                                qualities.forEach { (key, label, dim) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = label,
+                                                fontWeight = if (selectedQualityKey == key) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (selectedQualityKey == key) AccentBlue else Color.White
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedQualityKey = key
+                                            val (w, h) = dim
+                                            val params = if (w == 0 && h == 0) {
+                                                exoPlayer.trackSelectionParameters.buildUpon()
+                                                    .clearVideoSizeConstraints()
+                                                    .build()
+                                            } else {
+                                                exoPlayer.trackSelectionParameters.buildUpon()
+                                                    .setMaxVideoSize(w, h)
+                                                    .build()
+                                            }
+                                            exoPlayer.trackSelectionParameters = params
+                                            showQualityMenu = false
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.quality_selected, label),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     )
                                 }
                             }
                         }
 
-                        // Playback center controls
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            if (!isLiveStream) {
-                                VideoControlFocusButton(
-                                    onClick = {
-                                        val target = (exoPlayer.currentPosition - 10000).coerceAtLeast(0L)
-                                        exoPlayer.seekTo(target)
-                                        currentPosition = target
-                                    },
-                                    modifier = controlKeyNav
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FastRewind,
-                                        contentDescription = "-10 sn",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
-
-                            var playFocused by remember { mutableStateOf(false) }
-                            Surface(
-                                shape = CircleShape,
-                                color = AccentBlue,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .border(
-                                        width = if (playFocused) 3.dp else 0.dp,
-                                        color = if (playFocused) AccentCyan else Color.Transparent,
-                                        shape = CircleShape
-                                    )
+                        // Video Trim button (only if not live)
+                        if (!isLiveStream && onTrimClicked != null) {
+                            VideoControlFocusButton(
+                                onClick = { onTrimClicked.invoke(duration) },
+                                modifier = secondaryRowKeyNav
                             ) {
-                                IconButton(
-                                    onClick = {
-                                        if (isPlaying) {
-                                            exoPlayer.pause()
-                                        } else {
-                                            playerErrorMessage = null
-                                            if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                                                exoPlayer.seekTo(0)
-                                            }
-                                            if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
-                                                exoPlayer.prepare()
-                                            }
-                                            exoPlayer.play()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .then(if (playPauseFocusRequester != null) Modifier.focusRequester(playPauseFocusRequester) else Modifier)
-                                        .then(controlKeyNav)
-                                        .onFocusChanged { playFocused = it.isFocused }
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = if (isPlaying) "Duraklat" else "Oynat",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
-
-                            if (!isLiveStream) {
-                                VideoControlFocusButton(
-                                    onClick = {
-                                        val target = (exoPlayer.currentPosition + 10000).coerceAtMost(duration)
-                                        exoPlayer.seekTo(target)
-                                        currentPosition = target
-                                    },
-                                    modifier = controlKeyNav
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FastForward,
-                                        contentDescription = "+10 sn",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            } else {
-                                // Reconnect button for live stream
-                                VideoControlFocusButton(
-                                    onClick = {
-                                        exoPlayer.seekToDefaultPosition()
-                                        exoPlayer.prepare()
-                                        exoPlayer.play()
-                                        Toast.makeText(context, "Canlı akış yenilendi", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = controlKeyNav
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = "Yenile",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.ContentCut,
+                                    contentDescription = stringResource(R.string.trim_video),
+                                    tint = Color.White
+                                )
                             }
                         }
 
@@ -949,7 +1118,7 @@ fun VideoPlayerView(
                                     shape = RoundedCornerShape(8.dp),
                                     color = DarkSurface,
                                     modifier = Modifier
-                                        .padding(4.dp)
+                                        .padding(horizontal = 4.dp)
                                         .border(
                                             width = if (speedFocused) 2.dp else 0.dp,
                                             color = if (speedFocused) AccentCyan else Color.Transparent,
@@ -959,7 +1128,7 @@ fun VideoPlayerView(
                                     IconButton(
                                         onClick = { showSpeedMenu = true },
                                         modifier = Modifier
-                                            .then(controlKeyNav)
+                                            .then(secondaryRowKeyNav)
                                             .onFocusChanged { speedFocused = it.isFocused }
                                     ) {
                                         Text(
@@ -987,8 +1156,6 @@ fun VideoPlayerView(
                                     }
                                 }
                             }
-                        } else {
-                            Spacer(modifier = Modifier.size(40.dp))
                         }
                     }
                 }
@@ -997,60 +1164,43 @@ fun VideoPlayerView(
     }
 }
 
-private fun captureVideoFrame(context: Context, playerView: PlayerView, onCaptured: (Bitmap?) -> Unit) {
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun captureVideoFrame(playerView: PlayerView, onCaptured: (Bitmap?) -> Unit) {
     val surfaceView = playerView.videoSurfaceView as? SurfaceView
     if (surfaceView != null && surfaceView.holder.surface.isValid) {
         val width = surfaceView.width
         val height = surfaceView.height
         if (width > 0 && height > 0) {
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bitmap = try {
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                onCaptured(null)
+                return
+            }
             val handler = Handler(Looper.getMainLooper())
             try {
                 PixelCopy.request(surfaceView, bitmap, { copyResult ->
                     if (copyResult == PixelCopy.SUCCESS) {
                         onCaptured(bitmap)
                     } else {
+                        if (!bitmap.isRecycled) bitmap.recycle()
                         onCaptured(null)
                     }
                 }, handler)
                 return
-            } catch (e: Exception) {
-                e.printStackTrace()
+            } catch (_: Exception) {
+                if (!bitmap.isRecycled) bitmap.recycle()
             }
         }
     }
 
     val textureView = playerView.videoSurfaceView as? TextureView
     onCaptured(textureView?.bitmap)
-}
-
-private fun saveBitmapToGallery(context: Context, bitmap: Bitmap) {
-    try {
-        val filename = "Canli_Kare_${System.currentTimeMillis()}.jpg"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MediaViewer")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, stream)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
-            }
-            Toast.makeText(context, "📸 Canlı yayın karesi kaydedildi!", Toast.LENGTH_SHORT).show()
-        }
-    } catch (e: Exception) {
-        e.printStackTrace()
-        Toast.makeText(context, "Kare kaydedilemedi: ${e.message}", Toast.LENGTH_SHORT).show()
-    }
 }
 
 private fun formatMillis(millis: Long): String {
@@ -1060,9 +1210,9 @@ private fun formatMillis(millis: Long): String {
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
     return if (hours > 0) {
-        String.format("%d:%02d:%02d", hours, minutes, seconds)
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
-        String.format("%02d:%02d", minutes, seconds)
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 }
 

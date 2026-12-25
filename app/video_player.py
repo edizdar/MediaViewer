@@ -1,8 +1,10 @@
 """Video player widget with zoom, keyboard pan, and playback controls."""
 
+import os
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -29,22 +31,36 @@ from PySide6.QtWidgets import (
 )
 
 from app.file_manager import FileManager
-from app.localization import loc
+from app.image_loader import save_qimage
+from app.localization import loc, get_localization
 from app.video_trim import TrimSlider, VideoTrimPanel, get_ffmpeg_executable
 from app.image_crop import CropOverlayItem
-from app.stream_recorder import StreamRecorder
+from app.stream_recorder import StreamRecorder, ALLOWED_STREAM_SCHEMES
+
+
+_ACTIVE_FALLBACK_WORKERS: set[QThread] = set()
 
 
 def _open_in_file_manager(folder: Path) -> None:
     """Open a folder in the native file manager on Windows, Linux, or macOS."""
-    import os
     try:
+        resolved = str(folder.resolve())
         if sys.platform == "win32":
-            os.startfile(str(folder))
+            os.startfile(resolved)
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(folder)])
+            subprocess.Popen(
+                ["open", "--", resolved],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         else:
-            subprocess.Popen(["xdg-open", str(folder)])
+            subprocess.Popen(
+                ["xdg-open", resolved],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
     except Exception:
         pass
 
@@ -60,59 +76,83 @@ class _FFmpegFallbackWorker(QThread):
         self._src = src
         self._is_audio = is_audio
         self._out_path = out_path
+        self._lock = threading.Lock()
         self._cancelled = False
         self._proc: Optional[subprocess.Popen] = None
 
     def cancel(self) -> None:
-        self._cancelled = True
-        proc = self._proc
+        with self._lock:
+            self._cancelled = True
+            proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
             except Exception:
                 pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
 
     def run(self) -> None:
-        if self._cancelled:
-            return
+        with self._lock:
+            if self._cancelled:
+                return
         ffmpeg = get_ffmpeg_executable()
         if not ffmpeg:
             self.failed.emit("FFmpeg not found")
             return
         if self._is_audio:
             cmd = [
-                ffmpeg, "-y", "-i", str(self._src),
+                ffmpeg, "-y", "-nostats", "-loglevel", "error",
+                "-i", str(self._src),
                 "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
                 str(self._out_path),
             ]
         else:
             cmd = [
-                ffmpeg, "-y", "-i", str(self._src),
+                ffmpeg, "-y", "-nostats", "-loglevel", "error",
+                "-i", str(self._src),
+                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",
                 str(self._out_path),
             ]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         try:
-            if self._cancelled:
-                return
-            self._proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                creationflags=creationflags,
-            )
-            _, stderr_bytes = self._proc.communicate()
-            if self._cancelled:
-                return
-            if self._proc.returncode == 0 and self._out_path.is_file() and self._out_path.stat().st_size > 0:
+            with self._lock:
+                if self._cancelled:
+                    return
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    creationflags=creationflags,
+                )
+                self._proc = proc
+            try:
+                _, stderr_bytes = proc.communicate()
+            finally:
+                with self._lock:
+                    if self._proc is proc:
+                        self._proc = None
+            with self._lock:
+                if self._cancelled:
+                    return
+            if proc.returncode == 0 and self._out_path.is_file() and self._out_path.stat().st_size > 0:
                 self.finished_ok.emit(str(self._out_path))
             else:
                 err_txt = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
                 last_lines = "\n".join(err_txt.splitlines()[-3:]) if err_txt else "FFmpeg error"
                 self.failed.emit(last_lines)
         except Exception as exc:
-            if not self._cancelled:
+            with self._lock:
+                cancelled = self._cancelled
+            if not cancelled:
                 self.failed.emit(str(exc))
 
 
@@ -418,6 +458,7 @@ class ZoomableVideoView(QGraphicsView):
         self._zoom: float = 1.0
         self._is_panning: bool = False
         self._pan_start = None
+        self._size_initialized: bool = False
 
         # View configuration
         self.setRenderHints(
@@ -460,14 +501,25 @@ class ZoomableVideoView(QGraphicsView):
         self._overlay.set_adjustments(brightness, contrast, gamma)
         self.viewport().update()
 
+    def reset_video_size(self) -> None:
+        """Reset initialized size flag when loading a new media source."""
+        self._size_initialized = False
+        self._zoom = 1.0
+        self.resetTransform()
+        self._scene.setSceneRect(QRectF())
+
     def fit_video(self) -> None:
         """Reset zoom and fit the video to the view."""
         self.resetTransform()
         self._zoom = 1.0
         size = self._video_item.nativeSize()
         if not (size.isValid() and size.width() > 0 and size.height() > 0):
-            size = self._video_item.size()
-        if size.isValid() and size.width() > 0 and size.height() > 0 and size != QSizeF(320, 240):
+            if self._size_initialized:
+                size = self._video_item.size()
+            else:
+                size = QSizeF()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            self._size_initialized = True
             self._video_item.setSize(size)
             self._scene.setSceneRect(0, 0, size.width(), size.height())
             if self.viewport().width() > 10 and self.viewport().height() > 10:
@@ -475,6 +527,8 @@ class ZoomableVideoView(QGraphicsView):
                 self.centerOn(self._video_item)
             self._overlay.prepareGeometryChange()
             self._overlay.update()
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
         self.zoom_changed.emit(self._zoom)
 
     def showEvent(self, event) -> None:
@@ -500,9 +554,12 @@ class ZoomableVideoView(QGraphicsView):
 
     def _on_native_size_changed(self, size: QSizeF) -> None:
         if size.isValid() and size.width() > 0 and size.height() > 0:
+            self._size_initialized = True
             self._video_item.setSize(size)
             self._scene.setSceneRect(0, 0, size.width(), size.height())
-            if self.viewport().width() > 10 and self.viewport().height() > 10:
+            self._overlay.prepareGeometryChange()
+            self._overlay.update()
+            if not self.is_zoomed and self.viewport().width() > 10 and self.viewport().height() > 10:
                 self.fitInView(self._video_item, Qt.AspectRatioMode.KeepAspectRatio)
                 self.centerOn(self._video_item)
             self.native_size_ready.emit(size)
@@ -511,34 +568,33 @@ class ZoomableVideoView(QGraphicsView):
         if frame.isValid():
             size = frame.size()
             if size.width() > 0 and size.height() > 0:
-                cur = self._video_item.size()
-                if (
-                    cur.width() <= 0
-                    or cur.height() <= 0
-                    or cur == QSizeF(320, 240)
-                    or self._scene.sceneRect().isEmpty()
-                ):
+                if not self._size_initialized or self._scene.sceneRect().isEmpty():
                     fsize = QSizeF(size.width(), size.height())
+                    self._size_initialized = True
                     self._video_item.setSize(fsize)
                     self._scene.setSceneRect(0, 0, fsize.width(), fsize.height())
-                    if self.viewport().width() > 10 and self.viewport().height() > 10:
+                    self._overlay.prepareGeometryChange()
+                    self._overlay.update()
+                    if not self.is_zoomed and self.viewport().width() > 10 and self.viewport().height() > 10:
                         self.fitInView(self._video_item, Qt.AspectRatioMode.KeepAspectRatio)
                         self.centerOn(self._video_item)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         self.mouse_moved.emit()
         delta = event.angleDelta().y()
-        if delta == 0:
+        if delta == 0 or self._zoom <= 0:
             return
 
         factor = self.ZOOM_STEP if delta > 0 else 1.0 / self.ZOOM_STEP
-        new_zoom = self._zoom * factor
-
-        if new_zoom < self.ZOOM_MIN or new_zoom > self.ZOOM_MAX:
+        new_zoom = max(self.ZOOM_MIN, min(self._zoom * factor, self.ZOOM_MAX))
+        if abs(new_zoom - self._zoom) < 1e-6:
             return
 
-        self.scale(factor, factor)
+        step = new_zoom / self._zoom
+        self.scale(step, step)
         self._zoom = new_zoom
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
 
         # Center video when shrinking or if fits
         if self._zoom <= 1.01 or factor < 1.0:
@@ -552,15 +608,18 @@ class ZoomableVideoView(QGraphicsView):
     def is_cropping(self) -> bool:
         return self._crop_item is not None
 
-    def start_crop(self) -> None:
-        """Start interactive rectangular crop mode over video."""
+    def start_crop(self) -> bool:
+        """Start interactive rectangular crop mode over video. Returns True if started."""
         if self._crop_item is not None:
-            return
-        size = self._video_item.size()
+            return True
+        size = self._video_item.nativeSize()
+        if not (size.isValid() and size.width() > 0 and size.height() > 0):
+            if self._size_initialized:
+                size = self._video_item.size()
+            else:
+                size = QSizeF()
         if not size.isValid() or size.width() <= 0 or size.height() <= 0:
-            size = self._video_item.nativeSize()
-        if not size.isValid() or size.width() <= 0 or size.height() <= 0:
-            return
+            return False
 
         w = int(size.width())
         h = int(size.height())
@@ -568,12 +627,14 @@ class ZoomableVideoView(QGraphicsView):
         self._crop_item.rect_changed.connect(self.crop_rect_changed)
         self._scene.addItem(self._crop_item)
         self.crop_rect_changed.emit(self._crop_item.crop_rect)
+        return True
 
     def cancel_crop(self) -> None:
         """Exit crop mode."""
         if self._crop_item is not None:
             if self._crop_item.scene() == self._scene:
                 self._scene.removeItem(self._crop_item)
+            self._crop_item.deleteLater()
             self._crop_item = None
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
 
@@ -719,6 +780,7 @@ class VideoPlayer(QWidget):
         self._stream_raw_url: str = ""
         self._stream_display_name: str = ""
         self._stream_recorder = StreamRecorder(self)
+        self._suppress_record_dialog: bool = False
         self._temp_files: list[Path] = []
         self._fallback_attempted: bool = False
         self._fallback_worker: Optional[_FFmpegFallbackWorker] = None
@@ -987,13 +1049,16 @@ class VideoPlayer(QWidget):
 
     def capture_frame_and_save(self) -> None:
         """Capture current video frame at full native resolution and save to disk."""
+        if self._is_audio_only:
+            return
         qimg = self.capture_frame()
         if qimg is None:
             self._video_view.show_osd("⚠️ Kare Yakalanamadı", False)
             return
 
         default_name = "video_kare.png"
-        default_dir = ""
+        pictures_dir = Path.home() / "Pictures"
+        default_dir = str((pictures_dir if pictures_dir.is_dir() else Path.home()) / default_name)
         if self._current_path:
             sec = int(self._player.position() / 1000)
             default_name = f"{self._current_path.stem}_kare_{sec:03d}.png"
@@ -1006,9 +1071,12 @@ class VideoPlayer(QWidget):
             "PNG Dosyası (*.png);;JPEG Dosyası (*.jpg *.jpeg);;Tüm Dosyalar (*)",
         )
         if save_path:
-            saved = qimg.save(save_path)
+            target = Path(save_path)
+            if not target.suffix:
+                target = target.with_suffix(".png")
+            saved = save_qimage(qimg, target, quality=92)
             if saved:
-                self._video_view.show_osd(f"📸 Kare Kaydedildi: {Path(save_path).name}", True)
+                self._video_view.show_osd(f"📸 Kare Kaydedildi: {target.name}", True)
             else:
                 QMessageBox.critical(self, "Hata", "Dosya diske kaydedilemedi.")
 
@@ -1052,37 +1120,75 @@ class VideoPlayer(QWidget):
             pass
 
     def _on_enhance_save_requested(self) -> None:
-        if self._current_path:
+        if self._current_path and not self._is_audio_only and not self._is_network_stream:
             self.enhance_save_requested.emit(self._current_path)
+
+    def _on_transcode_requested(self) -> None:
+        if self._current_path and not self._is_audio_only and not self._is_network_stream:
+            self.transcode_requested.emit(self._current_path)
 
     def _show_video_context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
+        is_tr = get_localization().current_language == "tr"
+        is_local_video = (
+            self._current_path is not None
+            and not self._is_audio_only
+            and not self._is_network_stream
+        )
 
         is_playing = self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-        play_act = menu.addAction("⏸ Duraklat" if is_playing else "▶ Oynat")
+        play_act = menu.addAction(
+            ("⏸ Duraklat" if is_playing else "▶ Oynat")
+            if is_tr
+            else ("⏸ Pause" if is_playing else "▶ Play")
+        )
         play_act.triggered.connect(self.play_pause)
 
         is_muted = self._audio_output.isMuted()
-        mute_act = menu.addAction("🔊 Sesi Aç" if is_muted else "🔇 Sesi Kapat")
+        mute_act = menu.addAction(
+            ("🔊 Sesi Aç" if is_muted else "🔇 Sesi Kapat")
+            if is_tr
+            else ("🔊 Unmute" if is_muted else "🔇 Mute")
+        )
         mute_act.triggered.connect(self._toggle_mute)
 
-        trim_act = menu.addAction("✂ Videoyu Kırp (T)")
-        trim_act.triggered.connect(self.toggle_trim)
+        if is_local_video:
+            trim_act = menu.addAction("✂ Videoyu Kırp (T)" if is_tr else "✂ Trim Video (T)")
+            trim_act.triggered.connect(self.toggle_trim)
 
-        snap_act = menu.addAction("📸 Orijinal Çözünürlükte Kare Yakala (S)")
-        snap_act.triggered.connect(self.capture_frame_and_save)
+        if not self._is_audio_only:
+            snap_act = menu.addAction(
+                "📸 Orijinal Çözünürlükte Kare Yakala (S)"
+                if is_tr
+                else "📸 Capture Full-Res Frame (S)"
+            )
+            snap_act.triggered.connect(self.capture_frame_and_save)
 
-        menu.addSeparator()
+            menu.addSeparator()
 
-        # Smart enhance live toggle
-        smart_act = menu.addAction("✨ Akıllı Kalite İyileştirme (E)")
-        smart_act.setCheckable(True)
-        smart_act.setChecked(self._smart_enhance_active)
-        smart_act.triggered.connect(self.toggle_smart_enhance)
+            # Smart enhance live toggle
+            smart_act = menu.addAction(
+                "✨ Akıllı Kalite İyileştirme (E)" if is_tr else "✨ Smart Quality Enhance (E)"
+            )
+            smart_act.setCheckable(True)
+            smart_act.setChecked(self._smart_enhance_active)
+            smart_act.triggered.connect(self.toggle_smart_enhance)
 
-        # Enhance export with FFmpeg
-        enhance_save_act = menu.addAction("🎬 Videoyu İyileştirerek Kaydet (Netleştirme + Parazit Giderme)...")
-        enhance_save_act.triggered.connect(self._on_enhance_save_requested)
+        if is_local_video:
+            # Enhance export with FFmpeg
+            enhance_save_act = menu.addAction(
+                "🎬 Videoyu İyileştirerek Kaydet (Netleştirme + Parazit Giderme)..."
+                if is_tr
+                else "🎬 Save Enhanced Video (Sharpen + Denoise)..."
+            )
+            enhance_save_act.triggered.connect(self._on_enhance_save_requested)
+
+            transcode_act = menu.addAction(
+                "🔄 Uyumlu MP4 Formatına Dönüştür (H.264/AAC)..."
+                if is_tr
+                else "🔄 Convert to Compatible MP4 (H.264/AAC)..."
+            )
+            transcode_act.triggered.connect(self._on_transcode_requested)
 
         menu.addSeparator()
 
@@ -1174,6 +1280,8 @@ class VideoPlayer(QWidget):
 
     def toggle_smart_enhance(self) -> None:
         """Toggle real-time smart video quality enhancement."""
+        if self._is_audio_only:
+            return
         self._smart_enhance_active = not self._smart_enhance_active
         self._update_smart_enhance()
 
@@ -1337,6 +1445,8 @@ class VideoPlayer(QWidget):
     def toggle_trim(self) -> None:
         """Toggle video trim mode on or off."""
         is_visible = self._trim_panel.isHidden()
+        if is_visible and (self._is_network_stream or self._is_audio_only or self._current_path is None):
+            return
         self._trim_panel.setVisible(is_visible)
 
         # Style button to show active state
@@ -1381,7 +1491,8 @@ class VideoPlayer(QWidget):
 
     def _on_crop_area_toggled(self, active: bool) -> None:
         if active:
-            self._video_view.start_crop()
+            if not self._video_view.start_crop():
+                self._trim_panel.set_crop_area_active(False)
         else:
             self._video_view.cancel_crop()
 
@@ -1409,12 +1520,32 @@ class VideoPlayer(QWidget):
         """Display an on-screen toast notification over the video view."""
         self._video_view.show_osd(text, is_active)
 
-    def load_video(self, path: str | Path, display_name: Optional[str] = None) -> None:
+    def _stop_recording_silently(self) -> None:
+        """Stop active stream recording without launching interactive confirmation dialogs."""
         if hasattr(self, "_stream_recorder") and self._stream_recorder.is_recording:
-            self._stream_recorder.stop_recording()
+            self._suppress_record_dialog = True
+            try:
+                self._stream_recorder.stop_recording()
+            finally:
+                self._suppress_record_dialog = False
+
+    def load_video(self, path: str | Path, display_name: Optional[str] = None) -> None:
+        self._stop_fallback_worker()
+        self._stop_recording_silently()
+
+        # Reset any active trim/crop/frame state from previous media
+        self._is_previewing_trim = False
+        self._current_frame = None
+        self._video_view.cancel_crop()
+        if self.is_trimming:
+            self._trim_panel.setVisible(False)
+            self._trim_btn.setProperty("active", "false")
+            self._trim_btn.style().unpolish(self._trim_btn)
+            self._trim_btn.style().polish(self._trim_btn)
+            self._progress_slider.set_trim_range(False, 0, 0)
 
         path_str = str(path).strip()
-        is_stream = path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://"))
+        is_stream = path_str.lower().startswith(ALLOWED_STREAM_SCHEMES)
 
         self._is_network_stream = is_stream
         self._stream_raw_url = path_str if is_stream else ""
@@ -1431,6 +1562,7 @@ class VideoPlayer(QWidget):
             self._trim_btn.setVisible(False)
             self._audio_overlay.hide()
         else:
+            self._stream_display_name = ""
             self._current_path = Path(path).resolve()
             self._is_audio_only = self._current_path.suffix.lower() in FileManager.AUDIO_EXTENSIONS
             self._display_file_name = display_name or self._current_path.name
@@ -1453,10 +1585,13 @@ class VideoPlayer(QWidget):
         self._adaptive_brightness_boost = 0
 
         if self._smart_enhance_active:
-            self._video_view.set_smart_enhance(True)
+            self._video_view.set_smart_enhance(not self._is_audio_only)
         self._show_controls(restart_timer=False)
 
         self._player.stop()
+        self._player.setSource(QUrl())
+        self._cleanup_temp_files()
+        self._video_view.reset_video_size()
         self._sync_audio_device()
         self._player.setAudioOutput(self._audio_output)
         self._audio_attached = True
@@ -1466,7 +1601,6 @@ class VideoPlayer(QWidget):
         self._time_label.setText("00:00 / 00:00")
         if abs(self._playback_rate - 1.0) > 0.01:
             self.set_playback_rate(1.0)
-        self._video_view.fit_video()
         self._trim_panel.reset_for_video(0)
         self._show_controls(restart_timer=False)
         self._player.play()
@@ -1491,6 +1625,7 @@ class VideoPlayer(QWidget):
         self._player.pause()
 
     def stop(self) -> None:
+        self._is_previewing_trim = False
         self._player.stop()
         self._progress_slider.setValue(0)
         self._time_label.setText("00:00 / 00:00")
@@ -1512,6 +1647,7 @@ class VideoPlayer(QWidget):
 
     def _stop_fallback_worker(self) -> None:
         worker = self._fallback_worker
+        self._fallback_worker = None
         if worker is not None:
             try:
                 worker.finished_ok.disconnect(self._on_fallback_ready)
@@ -1523,31 +1659,20 @@ class VideoPlayer(QWidget):
                 pass
             try:
                 worker.cancel()
-                if not worker.wait(1500):
-                    proc = getattr(worker, "_proc", None)
-                    if proc is not None and proc.poll() is None:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
-                    worker.wait(2000)
+                worker.wait(2000)
             except Exception:
                 pass
-            if worker.isRunning():
-                # Keep reference alive on Qt parent until finished to avoid QThread abort
-                worker.finished.connect(worker.deleteLater)
-            self._fallback_worker = None
 
     def cleanup(self) -> None:
         self._stop_fallback_worker()
-        if hasattr(self, "_stream_recorder") and self._stream_recorder.is_recording:
-            self._stream_recorder.stop_recording()
+        self._stop_recording_silently()
         self._is_network_stream = False
         self._is_audio_only = False
         self._fallback_attempted = False
         self._pending_error_msg = ""
         self._audio_overlay.hide()
         self._stream_raw_url = ""
+        self._stream_display_name = ""
         self._record_btn.setVisible(False)
         self._has_video_frame = False
         self._luminance_analyzed = False
@@ -1559,7 +1684,8 @@ class VideoPlayer(QWidget):
         self._cleanup_temp_files()
         self._is_previewing_trim = False
         self._video_view.cancel_crop()
-        if self._trim_panel.isVisible():
+        self._video_view.reset_video_size()
+        if self.is_trimming:
             self.toggle_trim()
         self.apply_adjustments(0, 0, 1.0)
         if self._smart_enhance_active:
@@ -1584,7 +1710,10 @@ class VideoPlayer(QWidget):
             default_dir.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             stream_name = self._stream_display_name or "Yayin"
-            safe_name = "".join(c for c in stream_name if c.isalnum() or c in (" ", "_", "-")).strip() or "Yayin"
+            safe_name = (
+                "".join(c for c in stream_name if c.isalnum() or c in (" ", "_", "-")).strip()[:80].strip()
+                or "Yayin"
+            )
             default_file = default_dir / f"{safe_name}_{timestamp}.mp4"
 
             file_path, _ = QFileDialog.getSaveFileName(
@@ -1593,8 +1722,11 @@ class VideoPlayer(QWidget):
                 str(default_file),
                 "MP4 Videosu (*.mp4);;MPEG-TS Yayını (*.ts);;MKV Videosu (*.mkv)",
             )
-            if file_path:
-                self._stream_recorder.start_recording(self._stream_raw_url, file_path)
+            if file_path and self._is_network_stream and self._stream_raw_url:
+                target = Path(file_path)
+                if not target.suffix:
+                    target = target.with_suffix(".mp4")
+                self._stream_recorder.start_recording(self._stream_raw_url, str(target))
 
     def _on_recording_started(self, output_path: str) -> None:
         self._record_btn.setText("⏹️ Kaydı Durdur (00:00) 🔴")
@@ -1609,6 +1741,8 @@ class VideoPlayer(QWidget):
     def _on_recording_finished(self, output_path: str, elapsed: int, final_size: int) -> None:
         self._record_btn.setText("🔴 Yayını Kaydet")
         self._record_btn.setStyleSheet("QPushButton { font-weight: bold; color: #f38ba8; }")
+        if self._suppress_record_dialog:
+            return
         size_mb = final_size / (1024 * 1024)
         duration_str = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
         msg = QMessageBox(self)
@@ -1628,13 +1762,20 @@ class VideoPlayer(QWidget):
     def _on_recording_error(self, err_msg: str) -> None:
         self._record_btn.setText("🔴 Yayını Kaydet")
         self._record_btn.setStyleSheet("QPushButton { font-weight: bold; color: #f38ba8; }")
+        if self._suppress_record_dialog:
+            return
         QMessageBox.warning(self, "Kayıt Hatası", err_msg)
 
     def skip_forward(self, ms: int = 5000) -> None:
-        new_pos = min(self._player.position() + ms, self._player.duration())
+        dur = self._player.duration()
+        if dur <= 0:
+            return
+        new_pos = min(self._player.position() + ms, dur)
         self._player.setPosition(new_pos)
 
     def skip_backward(self, ms: int = 5000) -> None:
+        if self._player.duration() <= 0:
+            return
         new_pos = max(self._player.position() - ms, 0)
         self._player.setPosition(new_pos)
 
@@ -1655,10 +1796,11 @@ class VideoPlayer(QWidget):
 
         self._trim_panel.update_state(position, duration)
 
-        # Ensure video is sized to native resolution and centered if not yet done
+        # Ensure video is sized to native resolution and centered if not yet done (without resetting user zoom)
         native_size = self._video_view.video_item.nativeSize()
         if (
-            native_size.isValid()
+            not self._video_view.is_zoomed
+            and native_size.isValid()
             and native_size.width() > 0
             and self._video_view.video_item.size() != native_size
         ):
@@ -1716,6 +1858,7 @@ class VideoPlayer(QWidget):
 
     def _on_seek_start(self) -> None:
         self._is_seeking = True
+        self._is_previewing_trim = False
         self._auto_hide_timer.stop()
 
     def _on_seek_end(self) -> None:
@@ -1771,6 +1914,8 @@ class VideoPlayer(QWidget):
     def retranslate_ui(self) -> None:
         if hasattr(self, "_audio_overlay"):
             self._audio_overlay.retranslate_ui()
+        if hasattr(self, "_trim_panel"):
+            self._trim_panel.retranslate_ui()
 
     @Slot(QMediaPlayer.Error, str)
     def _on_player_error(self, error: QMediaPlayer.Error, error_string: str) -> None:
@@ -1785,27 +1930,45 @@ class VideoPlayer(QWidget):
             and not self._fallback_attempted
             and get_ffmpeg_executable() is not None
         ):
+            self._stop_fallback_worker()
             self._fallback_attempted = True
             self._pending_error_msg = err_msg
             suffix = ".wav" if self._is_audio_only else ".mp4"
-            fd, tmp_name = tempfile.mkstemp(prefix="mediaviewer_fb_", suffix=suffix)
-            import os
-            os.close(fd)
+            try:
+                fd, tmp_name = tempfile.mkstemp(prefix="mediaviewer_fb_", suffix=suffix)
+                os.close(fd)
+            except OSError as exc:
+                self.playback_error.emit(f"{err_msg}\n{exc}")
+                return
             tmp_path = Path(tmp_name)
             self._temp_files.append(tmp_path)
             if self._is_audio_only and self._audio_overlay.isVisible():
                 self._audio_overlay.set_status_message(loc("converting_fallback"))
             else:
                 self._video_view.show_osd(loc("converting_fallback"), True)
-            worker = _FFmpegFallbackWorker(self._current_path, self._is_audio_only, tmp_path, self)
+            worker = _FFmpegFallbackWorker(self._current_path, self._is_audio_only, tmp_path, parent=None)
+            _ACTIVE_FALLBACK_WORKERS.add(worker)
             worker.finished_ok.connect(self._on_fallback_ready)
             worker.failed.connect(self._on_fallback_failed)
+
+            def _cleanup_fb_worker(w=worker) -> None:
+                _ACTIVE_FALLBACK_WORKERS.discard(w)
+                try:
+                    if self._fallback_worker is w:
+                        self._fallback_worker = None
+                except RuntimeError:
+                    pass
+                w.deleteLater()
+
+            worker.finished.connect(_cleanup_fb_worker)
             self._fallback_worker = worker
             worker.start()
             return
         self.playback_error.emit(err_msg)
 
     def _on_fallback_ready(self, out_path_str: str) -> None:
+        if self.sender() is not self._fallback_worker:
+            return
         self._fallback_worker = None
         if self._current_path is None:
             return
@@ -1816,6 +1979,9 @@ class VideoPlayer(QWidget):
         self._player.play()
 
     def _on_fallback_failed(self, err_detail: str) -> None:
+        if self.sender() is not self._fallback_worker:
+            return
         self._fallback_worker = None
+        self._cleanup_temp_files()
         msg = self._pending_error_msg or loc("fallback_failed").format(err_detail)
         self.playback_error.emit(f"{msg}\n{err_detail}")

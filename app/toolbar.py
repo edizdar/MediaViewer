@@ -62,9 +62,12 @@ class TopToolbar(QWidget):
         layout.setSpacing(6)
 
         # 1. Unified Main Menu Button (Top-Left)
-        self._menu_btn = QPushButton("☰  Menü")
+        is_tr = get_localization().current_language == "tr"
+        self._menu_btn = QPushButton("☰  Menü" if is_tr else "☰  Menu")
         self._menu_btn.setObjectName("menuButton")
-        self._menu_btn.setToolTip("Ana Menü (Alt+M / F10)")
+        self._menu_btn.setToolTip(
+            "Ana Menü ve Ayarlar (Alt+M / F10)" if is_tr else "Main Menu & Settings (Alt+M / F10)"
+        )
         self._menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._menu_btn.setStyleSheet(
             "QPushButton#menuButton {"
@@ -168,7 +171,7 @@ class TopToolbar(QWidget):
 
         # 2. Operating Modes (Simple vs Advanced)
         mode_menu = menu.addMenu("🎨  " + ("Çalışma Modu" if is_tr else "App Mode"))
-        mode_group = QActionGroup(self)
+        mode_group = QActionGroup(menu)
         mode_group.setExclusive(True)
 
         simple_act = mode_menu.addAction(loc("mode_btn_simple"))
@@ -185,7 +188,7 @@ class TopToolbar(QWidget):
 
         # 3. Language Submenu
         lang_menu = menu.addMenu("🌐  " + ("Dil / Language" if is_tr else "Language / Dil"))
-        lang_group = QActionGroup(self)
+        lang_group = QActionGroup(menu)
         lang_group.setExclusive(True)
 
         auto_act = lang_menu.addAction("🌐 " + ("Otomatik (Sistem)" if is_tr else "Auto (System)"))
@@ -222,6 +225,7 @@ class TopToolbar(QWidget):
         # Show below menu button
         pos = self._menu_btn.mapToGlobal(QPoint(0, self._menu_btn.height() + 2))
         menu.exec(pos)
+        menu.deleteLater()
 
     def set_mode(self, mode: str) -> None:
         self._mode = mode
@@ -400,7 +404,7 @@ class BottomToolbar(QWidget):
 
     def set_zoom_level(self, factor: float) -> None:
         """Update the zoom percentage display."""
-        percent = int(factor * 100)
+        percent = int(round(factor * 100))
         self._zoom_label.setText(f"{percent}%")
 
     def set_file_info(self, info: str) -> None:

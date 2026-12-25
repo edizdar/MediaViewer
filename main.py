@@ -29,10 +29,11 @@ if sys.platform == "win32":
         pass
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
 
-from app import APP_TITLE, get_app_icon
+from app import APP_NAME, __version__, get_app_icon
 from app.main_window import MainWindow
+from app.playlist import is_stream_url
 
 
 def _sync_windows_open_with_registration() -> None:
@@ -67,8 +68,12 @@ def _sync_windows_open_with_registration() -> None:
                         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, desired_cmd)
                         changed = True
 
-        # 1. Sync Applications\MediaViewer.exe (create if running as MediaViewer.exe, or update if already present)
-        _update_cmd("MediaViewer.exe", create_if_missing=(exe_name.lower() == "mediaviewer.exe"))
+        # 1. Sync Applications\MediaViewer.exe (update existing HKCU key; only create if portable)
+        is_inno_installed = (Path(exe_path).parent / "unins000.exe").is_file()
+        _update_cmd(
+            "MediaViewer.exe",
+            create_if_missing=(exe_name.lower() == "mediaviewer.exe" and not is_inno_installed),
+        )
 
         # 2. If running as a versioned filename (e.g. MediaViewer_v1.4.4.exe), sync its own key if present
         if exe_name.lower() != "mediaviewer.exe":
@@ -104,8 +109,11 @@ def main() -> None:
     )
 
     app = QApplication(sys.argv)
-    app.setApplicationName(APP_TITLE)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(__version__)
     app.setOrganizationName("MediaViewer")
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName("mediaviewer")
 
     # Set application & taskbar icon
     app_icon = get_app_icon()
@@ -119,11 +127,19 @@ def main() -> None:
     window.show()
     QTimer.singleShot(500, _sync_windows_open_with_registration)
 
-    # Open file from command line argument after first window paint
-    if len(sys.argv) > 1:
-        file_path = Path(sys.argv[1])
-        if file_path.is_file():
-            QTimer.singleShot(0, lambda p=file_path: window.open_file(p))
+    # Open file or stream URL from command line argument after first window paint
+    cli_args = app.arguments()[1:]
+    if cli_args:
+        raw_arg = cli_args[0].strip()
+        if is_stream_url(raw_arg):
+            QTimer.singleShot(0, lambda u=raw_arg: window.open_file(u))
+        else:
+            if raw_arg.lower().startswith("file://"):
+                raw_arg = QUrl(raw_arg).toLocalFile()
+            if raw_arg:
+                file_path = Path(raw_arg)
+                if file_path.is_file():
+                    QTimer.singleShot(0, lambda p=file_path: window.open_file(p))
 
     sys.exit(app.exec())
 

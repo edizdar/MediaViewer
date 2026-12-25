@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
@@ -50,9 +52,11 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.eroldizdar.mediaviewer.R
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.DarkBorder
@@ -62,6 +66,7 @@ import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
 import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
 import com.eroldizdar.mediaviewer.util.ImageEditor
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,13 +79,13 @@ fun ImageAdjustmentSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isSaving by remember { mutableStateOf(false) }
+    var originalBitmap by remember(item.uriString) { mutableStateOf<Bitmap?>(null) }
+    var isLoading by remember(item.uriString) { mutableStateOf(true) }
+    var isSaving by remember(item.uriString) { mutableStateOf(false) }
 
-    var brightness by remember { mutableFloatStateOf(0f) }      // -100 to 100
-    var contrast by remember { mutableFloatStateOf(1.0f) }     // 0.5 to 2.0
-    var saturation by remember { mutableFloatStateOf(1.0f) }   // 0.0 to 2.0
+    var brightness by remember(item.uriString) { mutableFloatStateOf(0f) }      // -100 to 100
+    var contrast by remember(item.uriString) { mutableFloatStateOf(1.0f) }     // 0.5 to 2.0
+    var saturation by remember(item.uriString) { mutableFloatStateOf(1.0f) }   // 0.0 to 2.0
 
     LaunchedEffect(item.uriString) {
         isLoading = true
@@ -89,13 +94,14 @@ fun ImageAdjustmentSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         sheetState = sheetState,
         containerColor = DarkSurface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
@@ -106,7 +112,7 @@ fun ImageAdjustmentSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "🎨 Renk ve Işık Ayarları",
+                    text = stringResource(R.string.color_adjustments_title),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
@@ -115,16 +121,28 @@ fun ImageAdjustmentSheet(
 
                 Row {
                     IconButton(
+                        enabled = !isSaving,
                         onClick = {
                             brightness = 0f
                             contrast = 1.0f
                             saturation = 1.0f
                         }
                     ) {
-                        Icon(Icons.Default.RestartAlt, contentDescription = "Sıfırla", tint = TextSecondary)
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = stringResource(R.string.reset),
+                            tint = TextSecondary
+                        )
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Kapat", tint = TextSecondary)
+                    IconButton(
+                        enabled = !isSaving,
+                        onClick = { if (!isSaving) onDismiss() }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            tint = TextSecondary
+                        )
                     }
                 }
             }
@@ -140,10 +158,11 @@ fun ImageAdjustmentSheet(
                     .background(DarkSurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
+                val previewBmp = originalBitmap
                 if (isLoading) {
                     CircularProgressIndicator(color = AccentBlue)
-                } else if (originalBitmap != null) {
-                    // Compose live color matrix filter
+                } else if (previewBmp != null) {
+                    // Compose live color matrix filter matching ImageEditor.adjustBitmap order (saturation then contrast+brightness)
                     val t = (1.0f - contrast) / 2.0f * 255.0f
                     val matrixValues = floatArrayOf(
                         contrast, 0f, 0f, 0f, t + brightness,
@@ -157,11 +176,17 @@ fun ImageAdjustmentSheet(
                     }
 
                     Image(
-                        bitmap = originalBitmap!!.asImageBitmap(),
-                        contentDescription = "Önizleme",
+                        bitmap = previewBmp.asImageBitmap(),
+                        contentDescription = item.name,
                         contentScale = ContentScale.Fit,
                         colorFilter = ColorFilter.colorMatrix(composeMatrix),
                         modifier = Modifier.fillMaxHeight()
+                    )
+                } else {
+                    Text(
+                        text = stringResource(R.string.image_load_failed),
+                        color = TextSecondary,
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -170,28 +195,31 @@ fun ImageAdjustmentSheet(
 
             // Brightness Slider
             AdjustmentSliderRow(
-                label = "Parlaklık",
+                label = stringResource(R.string.brightness),
                 valueText = "${brightness.toInt()}",
                 value = brightness,
                 valueRange = -100f..100f,
+                enabled = !isSaving,
                 onValueChange = { brightness = it }
             )
 
             // Contrast Slider
             AdjustmentSliderRow(
-                label = "Kontrast",
-                valueText = String.format("%.2fx", contrast),
+                label = stringResource(R.string.contrast),
+                valueText = String.format(Locale.US, "%.2fx", contrast),
                 value = contrast,
                 valueRange = 0.5f..2.0f,
+                enabled = !isSaving,
                 onValueChange = { contrast = it }
             )
 
             // Saturation Slider
             AdjustmentSliderRow(
-                label = "Doygunluk",
-                valueText = String.format("%.2fx", saturation),
+                label = stringResource(R.string.saturation),
+                valueText = String.format(Locale.US, "%.2fx", saturation),
                 value = saturation,
                 valueRange = 0.0f..2.0f,
+                enabled = !isSaving,
                 onValueChange = { saturation = it }
             )
 
@@ -204,18 +232,36 @@ fun ImageAdjustmentSheet(
             ) {
                 Button(
                     onClick = {
-                        val bmp = originalBitmap ?: return@Button
+                        val previewBmp = originalBitmap ?: return@Button
+                        if (isSaving) return@Button
                         isSaving = true
                         scope.launch {
-                            val adjusted = ImageEditor.adjustBitmap(bmp, brightness, contrast, saturation)
-                            val savedUri = ImageEditor.saveBitmap(context, adjusted, item.name, "_adjusted")
-                            isSaving = false
-                            if (savedUri != null) {
-                                Toast.makeText(context, "Resim galeriye kaydedildi!", Toast.LENGTH_SHORT).show()
-                                onSaved()
-                                onDismiss()
-                            } else {
-                                Toast.makeText(context, "Kaydedilemedi!", Toast.LENGTH_SHORT).show()
+                            var fullRes: Bitmap? = null
+                            var adjusted: Bitmap? = null
+                            try {
+                                fullRes = ImageEditor.loadBitmapFromUri(context, item.uri, 3000)
+                                val source = fullRes ?: previewBmp
+                                adjusted = ImageEditor.adjustBitmap(source, brightness, contrast, saturation)
+                                val savedUri = ImageEditor.saveBitmap(context, adjusted, item.name, "_adjusted")
+                                if (savedUri != null) {
+                                    Toast.makeText(context, context.getString(R.string.saved_to_gallery), Toast.LENGTH_SHORT).show()
+                                    onSaved()
+                                    onDismiss()
+                                } else {
+                                    Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (_: OutOfMemoryError) {
+                                Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {
+                                Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                            } finally {
+                                if (adjusted != null && adjusted !== previewBmp && !adjusted.isRecycled) {
+                                    adjusted.recycle()
+                                }
+                                if (fullRes != null && fullRes !== previewBmp && !fullRes.isRecycled) {
+                                    fullRes.recycle()
+                                }
+                                isSaving = false
                             }
                         }
                     },
@@ -229,7 +275,7 @@ fun ImageAdjustmentSheet(
                         Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text("Kaydet")
+                    Text(stringResource(R.string.save))
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -243,6 +289,7 @@ private fun AdjustmentSliderRow(
     valueText: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -257,6 +304,7 @@ private fun AdjustmentSliderRow(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
+            enabled = enabled,
             colors = SliderDefaults.colors(
                 thumbColor = AccentBlue,
                 activeTrackColor = AccentBlue,

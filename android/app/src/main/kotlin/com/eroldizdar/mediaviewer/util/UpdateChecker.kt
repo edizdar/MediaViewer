@@ -60,25 +60,33 @@ object UpdateChecker {
             useCaches = false
             setRequestProperty("User-Agent", "MediaViewer-Android-App")
         }
-        if (conn.responseCode != 200) return null
+        return try {
+            if (conn.responseCode != 200) return null
 
-        val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(jsonStr)
+            val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(jsonStr)
 
-        val tagName = json.optString("tag_name", "v" + json.optString("version", ""))
-        val releaseName = json.optString("release_name", "Media Viewer $tagName")
-        val changelog = json.optString("changelog", "")
-        val downloadUrl = json.optString("download_apk_url", json.optString("release_page_url", FALLBACK_RELEASE_PAGE))
-        val isNewer = compareVersions(tagName, currentVersion) > 0
+            val versionFallback = json.optString("version", "").trim()
+            val tagName = json.optString("tag_name", "").trim()
+                .ifBlank { if (versionFallback.isNotEmpty()) "v$versionFallback" else "" }
+            if (tagName.isBlank()) return null
+            val releaseName = json.optString("release_name", "").ifBlank { "Media Viewer $tagName" }
+            val changelog = json.optString("changelog", "")
+            val downloadUrl = json.optString("download_apk_url", "")
+                .ifBlank { json.optString("release_page_url", FALLBACK_RELEASE_PAGE) }
+            val isNewer = compareVersions(tagName, currentVersion) > 0
 
-        return AppUpdateInfo(
-            tagName = tagName,
-            releaseName = releaseName,
-            changelog = changelog,
-            downloadUrl = downloadUrl,
-            isNewer = isNewer,
-            currentVersion = currentVersion
-        )
+            AppUpdateInfo(
+                tagName = tagName,
+                releaseName = releaseName,
+                changelog = changelog,
+                downloadUrl = downloadUrl,
+                isNewer = isNewer,
+                currentVersion = currentVersion
+            )
+        } finally {
+            try { conn.disconnect() } catch (_: Exception) {}
+        }
     }
 
     private fun checkFromApi(currentVersion: String): AppUpdateInfo? {
@@ -91,39 +99,44 @@ object UpdateChecker {
             setRequestProperty("Accept", "application/vnd.github.v3+json")
         }
 
-        if (conn.responseCode != 200) return null
+        return try {
+            if (conn.responseCode != 200) return null
 
-        val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(jsonStr)
+            val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(jsonStr)
 
-        val tagName = json.optString("tag_name", "")
-        val name = json.optString("name", tagName)
-        val body = json.optString("body", "")
-        val htmlUrl = json.optString("html_url", FALLBACK_RELEASE_PAGE)
+            val tagName = json.optString("tag_name", "").trim()
+            if (tagName.isBlank()) return null
+            val name = json.optString("name", "").ifBlank { tagName }
+            val body = json.optString("body", "")
+            val htmlUrl = json.optString("html_url", FALLBACK_RELEASE_PAGE)
 
-        var downloadUrl = htmlUrl
-        val assets = json.optJSONArray("assets")
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                val assetName = asset.optString("name", "")
-                if (assetName.endsWith(".apk", ignoreCase = true)) {
-                    downloadUrl = asset.optString("browser_download_url", htmlUrl)
-                    break
+            var downloadUrl = htmlUrl
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val assetName = asset.optString("name", "")
+                    if (assetName.endsWith(".apk", ignoreCase = true)) {
+                        downloadUrl = asset.optString("browser_download_url", htmlUrl)
+                        break
+                    }
                 }
             }
+
+            val isNewer = compareVersions(tagName, currentVersion) > 0
+
+            AppUpdateInfo(
+                tagName = tagName,
+                releaseName = name,
+                changelog = body,
+                downloadUrl = downloadUrl,
+                isNewer = isNewer,
+                currentVersion = currentVersion
+            )
+        } finally {
+            try { conn.disconnect() } catch (_: Exception) {}
         }
-
-        val isNewer = compareVersions(tagName, currentVersion) > 0
-
-        return AppUpdateInfo(
-            tagName = tagName,
-            releaseName = name,
-            changelog = body,
-            downloadUrl = downloadUrl,
-            isNewer = isNewer,
-            currentVersion = currentVersion
-        )
     }
 
     private val isDownloadingApk = AtomicBoolean(false)
@@ -147,12 +160,19 @@ object UpdateChecker {
                 val targetFile = File(updatesDir, "MediaViewer_update.apk")
                 if (targetFile.exists()) targetFile.delete()
 
-                var currentUrl = url
+                var currentUrl = url.trim()
+                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                    return@withContext null
+                }
                 var redirects = 0
                 var conn: HttpURLConnection? = null
                 try {
                     while (redirects < 6) {
-                        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        val parsedUrl = URL(currentUrl)
+                        if (!parsedUrl.protocol.equals("https", ignoreCase = true)) {
+                            return@withContext null
+                        }
+                        conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                             connectTimeout = 15_000
                             readTimeout = 30_000
                             instanceFollowRedirects = false
@@ -165,8 +185,9 @@ object UpdateChecker {
                         ) {
                             val nextLocation = conn.getHeaderField("Location")
                             conn.disconnect()
+                            conn = null
                             if (nextLocation.isNullOrBlank()) return@withContext null
-                            currentUrl = nextLocation
+                            currentUrl = URL(parsedUrl, nextLocation).toString()
                             redirects++
                             continue
                         }
@@ -175,6 +196,11 @@ object UpdateChecker {
 
                     val activeConn = conn ?: return@withContext null
                     if (activeConn.responseCode != HttpURLConnection.HTTP_OK) {
+                        activeConn.disconnect()
+                        return@withContext null
+                    }
+                    val contentType = activeConn.contentType?.lowercase() ?: ""
+                    if (contentType.startsWith("text/html") || contentType.startsWith("text/plain")) {
                         activeConn.disconnect()
                         return@withContext null
                     }
@@ -188,7 +214,8 @@ object UpdateChecker {
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
-                                if (read <= 0) break
+                                if (read == -1) break
+                                if (read == 0) continue
                                 output.write(buffer, 0, read)
                                 downloadedBytes += read
                                 if (totalBytes > 0L) {
@@ -203,7 +230,13 @@ object UpdateChecker {
                         }
                     }
                     activeConn.disconnect()
-                    if (targetFile.exists() && targetFile.length() > 100_000L) targetFile else null
+                    val isValidApk = targetFile.exists() && targetFile.length() > 100_000L && hasApkZipMagic(targetFile)
+                    if (isValidApk) {
+                        targetFile
+                    } else {
+                        if (targetFile.exists()) targetFile.delete()
+                        null
+                    }
                 } catch (e: Exception) {
                     e.printStackTrace()
                     try { conn?.disconnect() } catch (_: Exception) {}
@@ -251,15 +284,41 @@ object UpdateChecker {
         } catch (_: Exception) {}
     }
 
+    internal fun hasApkZipMagic(file: File): Boolean {
+        return try {
+            val header = ByteArray(4)
+            val read = file.inputStream().use { it.read(header) }
+            read == 4 &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun compareVersions(v1: String, v2: String): Int {
-        val parts1 = v1.removePrefix("v").removePrefix("V").split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
-        val parts2 = v2.removePrefix("v").removePrefix("V").split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
+        val clean1 = v1.trim().removePrefix("v").removePrefix("V")
+        val clean2 = v2.trim().removePrefix("v").removePrefix("V")
+        val core1 = clean1.substringBefore('-').substringBefore('+')
+        val core2 = clean2.substringBefore('-').substringBefore('+')
+        val pre1 = clean1.substringBefore('+').substringAfter('-', "")
+        val pre2 = clean2.substringBefore('+').substringAfter('-', "")
+
+        val parts1 = core1.split(".").mapNotNull { it.trim().toIntOrNull() }
+        val parts2 = core2.split(".").mapNotNull { it.trim().toIntOrNull() }
         val maxLen = maxOf(parts1.size, parts2.size)
         for (i in 0 until maxLen) {
             val p1 = parts1.getOrElse(i) { 0 }
             val p2 = parts2.getOrElse(i) { 0 }
             if (p1 != p2) return p1.compareTo(p2)
         }
-        return 0
+        // Release (no pre-release suffix) is newer than pre-release of the same core version
+        return when {
+            pre1.isEmpty() && pre2.isNotEmpty() -> 1
+            pre1.isNotEmpty() && pre2.isEmpty() -> -1
+            else -> pre1.compareTo(pre2, ignoreCase = true)
+        }
     }
 }

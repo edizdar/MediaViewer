@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,12 +15,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -56,11 +57,14 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.eroldizdar.mediaviewer.R
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.ChipSelected
@@ -71,6 +75,7 @@ import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
 import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
 import com.eroldizdar.mediaviewer.util.ImageEditor
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private enum class DragMode {
     NONE,
@@ -88,20 +93,21 @@ fun ImageCropDialog(
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isSaving by remember { mutableStateOf(false) }
+    var originalBitmap by remember(item.uriString) { mutableStateOf<Bitmap?>(null) }
+    var isLoading by remember(item.uriString) { mutableStateOf(true) }
+    var isSaving by remember(item.uriString) { mutableStateOf(false) }
 
     // Normalized crop rect relative to image (0f..1f)
-    var cropLeft by remember { mutableFloatStateOf(0.1f) }
-    var cropTop by remember { mutableFloatStateOf(0.1f) }
-    var cropRight by remember { mutableFloatStateOf(0.9f) }
-    var cropBottom by remember { mutableFloatStateOf(0.9f) }
+    var cropLeft by remember(item.uriString) { mutableFloatStateOf(0.1f) }
+    var cropTop by remember(item.uriString) { mutableFloatStateOf(0.1f) }
+    var cropRight by remember(item.uriString) { mutableFloatStateOf(0.9f) }
+    var cropBottom by remember(item.uriString) { mutableFloatStateOf(0.9f) }
 
-    var selectedRatioName by remember { mutableStateOf("Serbest") }
-    var fixedAspectRatio by remember { mutableStateOf<Float?>(null) } // width / height
+    var selectedRatioKey by remember(item.uriString) { mutableStateOf("FREE") }
+    var fixedAspectRatio by remember(item.uriString) { mutableStateOf<Float?>(null) } // width / height
 
     LaunchedEffect(item.uriString) {
         isLoading = true
@@ -134,11 +140,15 @@ fun ImageCropDialog(
                             onClick = { if (!isSaving) onDismiss() },
                             enabled = !isSaving
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Kapat", tint = Color.White)
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.close),
+                                tint = Color.White
+                            )
                         }
 
                         Text(
-                            text = "✂️ Fotoğrafı Kırp",
+                            text = stringResource(R.string.crop_title),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
@@ -149,22 +159,34 @@ fun ImageCropDialog(
                         Button(
                             onClick = {
                                 val bmp = originalBitmap ?: return@Button
+                                if (isSaving || bmp.width <= 0 || bmp.height <= 0) return@Button
                                 isSaving = true
                                 scope.launch {
-                                    val pixelX = (cropLeft * bmp.width).toInt().coerceIn(0, bmp.width - 1)
-                                    val pixelY = (cropTop * bmp.height).toInt().coerceIn(0, bmp.height - 1)
-                                    val pixelW = ((cropRight - cropLeft) * bmp.width).toInt().coerceIn(1, bmp.width - pixelX)
-                                    val pixelH = ((cropBottom - cropTop) * bmp.height).toInt().coerceIn(1, bmp.height - pixelY)
+                                    var cropped: Bitmap? = null
+                                    try {
+                                        val pixelX = (cropLeft * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+                                        val pixelY = (cropTop * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+                                        val pixelW = ((cropRight - cropLeft) * bmp.width).toInt().coerceIn(1, bmp.width - pixelX)
+                                        val pixelH = ((cropBottom - cropTop) * bmp.height).toInt().coerceIn(1, bmp.height - pixelY)
 
-                                    val cropped = ImageEditor.cropBitmap(bmp, pixelX, pixelY, pixelW, pixelH)
-                                    val savedUri = ImageEditor.saveBitmap(context, cropped, item.name, "_crop")
-                                    isSaving = false
-                                    if (savedUri != null) {
-                                        Toast.makeText(context, "Kırpılan fotoğraf galeriye kaydedildi!", Toast.LENGTH_SHORT).show()
-                                        onSaved()
-                                        onDismiss()
-                                    } else {
-                                        Toast.makeText(context, "Kırpılan fotoğraf kaydedilemedi!", Toast.LENGTH_SHORT).show()
+                                        cropped = ImageEditor.cropBitmap(bmp, pixelX, pixelY, pixelW, pixelH)
+                                        val savedUri = ImageEditor.saveBitmap(context, cropped, item.name, "_crop")
+                                        if (savedUri != null) {
+                                            Toast.makeText(context, context.getString(R.string.saved_to_gallery), Toast.LENGTH_SHORT).show()
+                                            onSaved()
+                                            onDismiss()
+                                        } else {
+                                            Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                        }
+                                    } catch (_: OutOfMemoryError) {
+                                        Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        if (cropped != null && cropped !== bmp && !cropped.isRecycled) {
+                                            cropped.recycle()
+                                        }
+                                        isSaving = false
                                     }
                                 }
                             },
@@ -179,7 +201,7 @@ fun ImageCropDialog(
                                 Icon(Icons.Default.Done, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                             }
-                            Text("Kaydet")
+                            Text(stringResource(R.string.save))
                         }
                     }
                 }
@@ -192,11 +214,10 @@ fun ImageCropDialog(
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
+                    val bmp = originalBitmap
                     if (isLoading) {
                         CircularProgressIndicator(color = AccentBlue)
-                    } else if (originalBitmap != null) {
-                        val bmp = originalBitmap!!
-
+                    } else if (bmp != null && bmp.width > 0 && bmp.height > 0) {
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -205,6 +226,9 @@ fun ImageCropDialog(
                         ) {
                             val containerWidth = constraints.maxWidth.toFloat()
                             val containerHeight = constraints.maxHeight.toFloat()
+                            if (containerWidth <= 0f || containerHeight <= 0f) {
+                                return@BoxWithConstraints
+                            }
 
                             val bmpAspect = bmp.width.toFloat() / bmp.height.toFloat()
                             val containerAspect = containerWidth / containerHeight
@@ -220,15 +244,20 @@ fun ImageCropDialog(
                                 displayW = containerHeight * bmpAspect
                             }
 
-                            val offsetX = (containerWidth - displayW) / 2f
-                            val offsetY = (containerHeight - displayH) / 2f
+                            if (!displayW.isFinite() || !displayH.isFinite() || displayW <= 0f || displayH <= 0f) {
+                                return@BoxWithConstraints
+                            }
+
+                            val displayWDp = with(density) { displayW.toDp() }
+                            val displayHDp = with(density) { displayH.toDp() }
+                            val hitRadiusPx = with(density) { 28.dp.toPx() }
 
                             var activeDragMode by remember { mutableStateOf(DragMode.NONE) }
 
                             Box(
                                 modifier = Modifier
-                                    .size(width = (displayW / containerWidth * maxWidth.value).dp, height = (displayH / containerHeight * maxHeight.value).dp)
-                                    .pointerInput(displayW, displayH) {
+                                    .size(width = displayWDp, height = displayHDp)
+                                    .pointerInput(item.uriString, displayW, displayH, bmpAspect, hitRadiusPx) {
                                         detectDragGestures(
                                             onDragStart = { startPos ->
                                                 val cLeft = cropLeft * displayW
@@ -236,59 +265,124 @@ fun ImageCropDialog(
                                                 val cRight = cropRight * displayW
                                                 val cBottom = cropBottom * displayH
 
-                                                val hitRadius = 48f
-
                                                 activeDragMode = when {
-                                                    // Corners
-                                                    Offset(cLeft, cTop).minus(startPos).getDistance() <= hitRadius -> DragMode.TOP_LEFT
-                                                    Offset(cRight, cTop).minus(startPos).getDistance() <= hitRadius -> DragMode.TOP_RIGHT
-                                                    Offset(cLeft, cBottom).minus(startPos).getDistance() <= hitRadius -> DragMode.BOTTOM_LEFT
-                                                    Offset(cRight, cBottom).minus(startPos).getDistance() <= hitRadius -> DragMode.BOTTOM_RIGHT
-                                                    // Inside rect -> move
+                                                    Offset(cLeft, cTop).minus(startPos).getDistance() <= hitRadiusPx -> DragMode.TOP_LEFT
+                                                    Offset(cRight, cTop).minus(startPos).getDistance() <= hitRadiusPx -> DragMode.TOP_RIGHT
+                                                    Offset(cLeft, cBottom).minus(startPos).getDistance() <= hitRadiusPx -> DragMode.BOTTOM_LEFT
+                                                    Offset(cRight, cBottom).minus(startPos).getDistance() <= hitRadiusPx -> DragMode.BOTTOM_RIGHT
                                                     startPos.x in cLeft..cRight && startPos.y in cTop..cBottom -> DragMode.MOVE
                                                     else -> DragMode.NONE
                                                 }
                                             },
-                                            onDragEnd = {
-                                                activeDragMode = DragMode.NONE
-                                            },
-                                            onDragCancel = {
-                                                activeDragMode = DragMode.NONE
-                                            },
+                                            onDragEnd = { activeDragMode = DragMode.NONE },
+                                            onDragCancel = { activeDragMode = DragMode.NONE },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
+                                                if (!dragAmount.x.isFinite() || !dragAmount.y.isFinite()) return@detectDragGestures
                                                 val dxNorm = dragAmount.x / displayW
                                                 val dyNorm = dragAmount.y / displayH
                                                 val minSizeNorm = 0.1f
+                                                val ratio = fixedAspectRatio
 
-                                                when (activeDragMode) {
-                                                    DragMode.MOVE -> {
-                                                        val w = cropRight - cropLeft
-                                                        val h = cropBottom - cropTop
-                                                        var newL = (cropLeft + dxNorm).coerceIn(0f, 1f - w)
-                                                        var newT = (cropTop + dyNorm).coerceIn(0f, 1f - h)
-                                                        cropLeft = newL
-                                                        cropRight = newL + w
-                                                        cropTop = newT
-                                                        cropBottom = newT + h
+                                                if (activeDragMode == DragMode.MOVE) {
+                                                    val w = (cropRight - cropLeft).coerceIn(0f, 1f)
+                                                    val h = (cropBottom - cropTop).coerceIn(0f, 1f)
+                                                    val newL = (cropLeft + dxNorm).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+                                                    val newT = (cropTop + dyNorm).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+                                                    cropLeft = newL
+                                                    cropRight = (newL + w).coerceAtMost(1f)
+                                                    cropTop = newT
+                                                    cropBottom = (newT + h).coerceAtMost(1f)
+                                                } else if (ratio != null && ratio > 0f) {
+                                                    // Enforce locked aspect ratio with opposite corner anchored
+                                                    val targetNormAspect = ratio / bmpAspect
+                                                    val minW = if (targetNormAspect >= 1f) {
+                                                        minSizeNorm.coerceAtMost(1f / targetNormAspect) * targetNormAspect
+                                                    } else {
+                                                        minSizeNorm.coerceAtMost(targetNormAspect)
                                                     }
-                                                    DragMode.TOP_LEFT -> {
-                                                        cropLeft = (cropLeft + dxNorm).coerceIn(0f, cropRight - minSizeNorm)
-                                                        cropTop = (cropTop + dyNorm).coerceIn(0f, cropBottom - minSizeNorm)
+                                                    val curW = cropRight - cropLeft
+                                                    val curH = cropBottom - cropTop
+
+                                                    when (activeDragMode) {
+                                                        DragMode.BOTTOM_RIGHT -> {
+                                                            val maxW = (1f - cropLeft).coerceAtLeast(0f)
+                                                            val maxH = (1f - cropTop).coerceAtLeast(0f)
+                                                            val boundMaxW = minOf(maxW, maxH * targetNormAspect).coerceAtLeast(0.01f)
+                                                            val candW = if (abs(dxNorm) >= abs(dyNorm * targetNormAspect)) {
+                                                                curW + dxNorm
+                                                            } else {
+                                                                (curH + dyNorm) * targetNormAspect
+                                                            }
+                                                            val newW = candW.coerceIn(minW.coerceAtMost(boundMaxW), boundMaxW)
+                                                            val newH = newW / targetNormAspect
+                                                            cropRight = (cropLeft + newW).coerceAtMost(1f)
+                                                            cropBottom = (cropTop + newH).coerceAtMost(1f)
+                                                        }
+                                                        DragMode.TOP_LEFT -> {
+                                                            val maxW = cropRight.coerceAtLeast(0f)
+                                                            val maxH = cropBottom.coerceAtLeast(0f)
+                                                            val boundMaxW = minOf(maxW, maxH * targetNormAspect).coerceAtLeast(0.01f)
+                                                            val candW = if (abs(dxNorm) >= abs(dyNorm * targetNormAspect)) {
+                                                                curW - dxNorm
+                                                            } else {
+                                                                (curH - dyNorm) * targetNormAspect
+                                                            }
+                                                            val newW = candW.coerceIn(minW.coerceAtMost(boundMaxW), boundMaxW)
+                                                            val newH = newW / targetNormAspect
+                                                            cropLeft = (cropRight - newW).coerceAtLeast(0f)
+                                                            cropTop = (cropBottom - newH).coerceAtLeast(0f)
+                                                        }
+                                                        DragMode.TOP_RIGHT -> {
+                                                            val maxW = (1f - cropLeft).coerceAtLeast(0f)
+                                                            val maxH = cropBottom.coerceAtLeast(0f)
+                                                            val boundMaxW = minOf(maxW, maxH * targetNormAspect).coerceAtLeast(0.01f)
+                                                            val candW = if (abs(dxNorm) >= abs(dyNorm * targetNormAspect)) {
+                                                                curW + dxNorm
+                                                            } else {
+                                                                (curH - dyNorm) * targetNormAspect
+                                                            }
+                                                            val newW = candW.coerceIn(minW.coerceAtMost(boundMaxW), boundMaxW)
+                                                            val newH = newW / targetNormAspect
+                                                            cropRight = (cropLeft + newW).coerceAtMost(1f)
+                                                            cropTop = (cropBottom - newH).coerceAtLeast(0f)
+                                                        }
+                                                        DragMode.BOTTOM_LEFT -> {
+                                                            val maxW = cropRight.coerceAtLeast(0f)
+                                                            val maxH = (1f - cropTop).coerceAtLeast(0f)
+                                                            val boundMaxW = minOf(maxW, maxH * targetNormAspect).coerceAtLeast(0.01f)
+                                                            val candW = if (abs(dxNorm) >= abs(dyNorm * targetNormAspect)) {
+                                                                curW - dxNorm
+                                                            } else {
+                                                                (curH + dyNorm) * targetNormAspect
+                                                            }
+                                                            val newW = candW.coerceIn(minW.coerceAtMost(boundMaxW), boundMaxW)
+                                                            val newH = newW / targetNormAspect
+                                                            cropLeft = (cropRight - newW).coerceAtLeast(0f)
+                                                            cropBottom = (cropTop + newH).coerceAtMost(1f)
+                                                        }
+                                                        else -> {}
                                                     }
-                                                    DragMode.TOP_RIGHT -> {
-                                                        cropRight = (cropRight + dxNorm).coerceIn(cropLeft + minSizeNorm, 1f)
-                                                        cropTop = (cropTop + dyNorm).coerceIn(0f, cropBottom - minSizeNorm)
+                                                } else {
+                                                    when (activeDragMode) {
+                                                        DragMode.TOP_LEFT -> {
+                                                            cropLeft = (cropLeft + dxNorm).coerceIn(0f, (cropRight - minSizeNorm).coerceAtLeast(0f))
+                                                            cropTop = (cropTop + dyNorm).coerceIn(0f, (cropBottom - minSizeNorm).coerceAtLeast(0f))
+                                                        }
+                                                        DragMode.TOP_RIGHT -> {
+                                                            cropRight = (cropRight + dxNorm).coerceIn((cropLeft + minSizeNorm).coerceAtMost(1f), 1f)
+                                                            cropTop = (cropTop + dyNorm).coerceIn(0f, (cropBottom - minSizeNorm).coerceAtLeast(0f))
+                                                        }
+                                                        DragMode.BOTTOM_LEFT -> {
+                                                            cropLeft = (cropLeft + dxNorm).coerceIn(0f, (cropRight - minSizeNorm).coerceAtLeast(0f))
+                                                            cropBottom = (cropBottom + dyNorm).coerceIn((cropTop + minSizeNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                        DragMode.BOTTOM_RIGHT -> {
+                                                            cropRight = (cropRight + dxNorm).coerceIn((cropLeft + minSizeNorm).coerceAtMost(1f), 1f)
+                                                            cropBottom = (cropBottom + dyNorm).coerceIn((cropTop + minSizeNorm).coerceAtMost(1f), 1f)
+                                                        }
+                                                        else -> {}
                                                     }
-                                                    DragMode.BOTTOM_LEFT -> {
-                                                        cropLeft = (cropLeft + dxNorm).coerceIn(0f, cropRight - minSizeNorm)
-                                                        cropBottom = (cropBottom + dyNorm).coerceIn(cropTop + minSizeNorm, 1f)
-                                                    }
-                                                    DragMode.BOTTOM_RIGHT -> {
-                                                        cropRight = (cropRight + dxNorm).coerceIn(cropLeft + minSizeNorm, 1f)
-                                                        cropBottom = (cropBottom + dyNorm).coerceIn(cropTop + minSizeNorm, 1f)
-                                                    }
-                                                    DragMode.NONE -> {}
                                                 }
                                             }
                                         )
@@ -297,7 +391,7 @@ fun ImageCropDialog(
                                 // Background Image
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Fotoğraf",
+                                    contentDescription = item.name,
                                     contentScale = ContentScale.FillBounds,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -308,20 +402,16 @@ fun ImageCropDialog(
                                     val cTop = cropTop * size.height
                                     val cRight = cropRight * size.width
                                     val cBottom = cropBottom * size.height
-                                    val cWidth = cRight - cLeft
-                                    val cHeight = cBottom - cTop
+                                    val cWidth = (cRight - cLeft).coerceAtLeast(1f)
+                                    val cHeight = (cBottom - cTop).coerceAtLeast(1f)
 
                                     val cropRect = Rect(cLeft, cTop, cRight, cBottom)
-
-                                    // 1. Darken everything OUTSIDE crop rect
-                                    val fullPath = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
                                     val cropPath = Path().apply { addRect(cropRect) }
 
                                     clipPath(cropPath, clipOp = ClipOp.Difference) {
                                         drawRect(Color.Black.copy(alpha = 0.7f))
                                     }
 
-                                    // 2. White outer border of crop box
                                     drawRect(
                                         color = Color.White,
                                         topLeft = Offset(cLeft, cTop),
@@ -329,43 +419,43 @@ fun ImageCropDialog(
                                         style = Stroke(width = 2.dp.toPx())
                                     )
 
-                                    // 3. Rule of thirds grid lines
                                     val thirdW = cWidth / 3f
                                     val thirdH = cHeight / 3f
                                     val gridColor = Color.White.copy(alpha = 0.45f)
-                                    val gridStroke = Stroke(width = 1.dp.toPx())
 
-                                    // Vertical lines
                                     drawLine(gridColor, Offset(cLeft + thirdW, cTop), Offset(cLeft + thirdW, cBottom), strokeWidth = 1.dp.toPx())
                                     drawLine(gridColor, Offset(cLeft + 2 * thirdW, cTop), Offset(cLeft + 2 * thirdW, cBottom), strokeWidth = 1.dp.toPx())
-
-                                    // Horizontal lines
                                     drawLine(gridColor, Offset(cLeft, cTop + thirdH), Offset(cRight, cTop + thirdH), strokeWidth = 1.dp.toPx())
                                     drawLine(gridColor, Offset(cLeft, cTop + 2 * thirdH), Offset(cRight, cTop + 2 * thirdH), strokeWidth = 1.dp.toPx())
 
-                                    // 4. Corner Handles (L shapes)
-                                    val handleLen = 20.dp.toPx()
+                                    val handleLen = 20.dp.toPx().coerceAtMost(minOf(cWidth, cHeight) / 2f)
                                     val handleThickness = 4.dp.toPx()
                                     val handleColor = AccentBlue
 
                                     // Top-Left
-                                    drawLine(handleColor, Offset(cLeft - 2, cTop), Offset(cLeft + handleLen, cTop), strokeWidth = handleThickness)
-                                    drawLine(handleColor, Offset(cLeft, cTop - 2), Offset(cLeft, cTop + handleLen), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cLeft - 2f, cTop), Offset(cLeft + handleLen, cTop), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cLeft, cTop - 2f), Offset(cLeft, cTop + handleLen), strokeWidth = handleThickness)
 
                                     // Top-Right
-                                    drawLine(handleColor, Offset(cRight - handleLen, cTop), Offset(cRight + 2, cTop), strokeWidth = handleThickness)
-                                    drawLine(handleColor, Offset(cRight, cTop - 2), Offset(cRight, cTop + handleLen), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cRight - handleLen, cTop), Offset(cRight + 2f, cTop), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cRight, cTop - 2f), Offset(cRight, cTop + handleLen), strokeWidth = handleThickness)
 
                                     // Bottom-Left
-                                    drawLine(handleColor, Offset(cLeft - 2, cBottom), Offset(cLeft + handleLen, cBottom), strokeWidth = handleThickness)
-                                    drawLine(handleColor, Offset(cLeft, cBottom - handleLen), Offset(cLeft, cBottom + 2), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cLeft - 2f, cBottom), Offset(cLeft + handleLen, cBottom), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cLeft, cBottom - handleLen), Offset(cLeft, cBottom + 2f), strokeWidth = handleThickness)
 
                                     // Bottom-Right
-                                    drawLine(handleColor, Offset(cRight - handleLen, cBottom), Offset(cRight + 2, cBottom), strokeWidth = handleThickness)
-                                    drawLine(handleColor, Offset(cRight, cBottom - handleLen), Offset(cRight, cBottom + 2), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cRight - handleLen, cBottom), Offset(cRight + 2f, cBottom), strokeWidth = handleThickness)
+                                    drawLine(handleColor, Offset(cRight, cBottom - handleLen), Offset(cRight, cBottom + 2f), strokeWidth = handleThickness)
                                 }
                             }
                         }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.image_load_failed),
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
                     }
                 }
 
@@ -374,39 +464,42 @@ fun ImageCropDialog(
                     color = DarkSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val freeLabel = stringResource(R.string.crop_free)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val ratios = listOf(
-                            "Serbest" to null,
-                            "1:1" to 1.0f,
-                            "16:9" to 16f / 9f,
-                            "4:3" to 4f / 3f,
-                            "9:16" to 9f / 16f
+                            Triple("FREE", freeLabel, null),
+                            Triple("1:1", "1:1", 1.0f),
+                            Triple("16:9", "16:9", 16f / 9f),
+                            Triple("4:3", "4:3", 4f / 3f),
+                            Triple("9:16", "9:16", 9f / 16f)
                         )
 
-                        ratios.forEach { (name, ratioVal) ->
-                            val isSelected = selectedRatioName == name
+                        ratios.forEach { (key, label, ratioVal) ->
+                            val isSelected = selectedRatioKey == key
                             FilterChip(
                                 selected = isSelected,
+                                enabled = !isSaving,
                                 onClick = {
-                                    selectedRatioName = name
+                                    selectedRatioKey = key
                                     fixedAspectRatio = ratioVal
 
                                     val bmp = originalBitmap
-                                    if (ratioVal != null && bmp != null) {
-                                        // Adjust current crop rect to match aspect ratio
-                                        val curW = cropRight - cropLeft
-                                        val curH = cropBottom - cropTop
+                                    if (ratioVal != null && bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                        val curW = (cropRight - cropLeft).coerceAtLeast(0.1f)
+                                        val curH = (cropBottom - cropTop).coerceAtLeast(0.1f)
                                         val centerNormX = (cropLeft + cropRight) / 2f
                                         val centerNormY = (cropTop + cropBottom) / 2f
 
-                                        val targetAspectInNorm = ratioVal / (bmp.width.toFloat() / bmp.height.toFloat())
+                                        val bmpAspect = bmp.width.toFloat() / bmp.height.toFloat()
+                                        val targetAspectInNorm = ratioVal / bmpAspect
 
                                         var newWNorm: Float
                                         var newHNorm: Float
@@ -419,18 +512,34 @@ fun ImageCropDialog(
                                             newHNorm = curW / targetAspectInNorm
                                         }
 
-                                        newWNorm = newWNorm.coerceIn(0.1f, 1f)
-                                        newHNorm = newHNorm.coerceIn(0.1f, 1f)
+                                        // Scale proportionally so aspect ratio stays exact within 0..1 bounds
+                                        if (newWNorm > 1f) {
+                                            newWNorm = 1f
+                                            newHNorm = (newWNorm / targetAspectInNorm).coerceAtMost(1f)
+                                        }
+                                        if (newHNorm > 1f) {
+                                            newHNorm = 1f
+                                            newWNorm = (newHNorm * targetAspectInNorm).coerceAtMost(1f)
+                                        }
 
-                                        cropLeft = (centerNormX - newWNorm / 2f).coerceIn(0f, 1f - newWNorm)
-                                        cropRight = cropLeft + newWNorm
-                                        cropTop = (centerNormY - newHNorm / 2f).coerceIn(0f, 1f - newHNorm)
-                                        cropBottom = cropTop + newHNorm
+                                        val minSide = 0.1f
+                                        if (newWNorm < minSide && targetAspectInNorm <= 1f) {
+                                            newWNorm = minSide.coerceAtMost(targetAspectInNorm)
+                                            newHNorm = (newWNorm / targetAspectInNorm).coerceAtMost(1f)
+                                        } else if (newHNorm < minSide && targetAspectInNorm > 1f) {
+                                            newHNorm = minSide.coerceAtMost(1f / targetAspectInNorm)
+                                            newWNorm = (newHNorm * targetAspectInNorm).coerceAtMost(1f)
+                                        }
+
+                                        cropLeft = (centerNormX - newWNorm / 2f).coerceIn(0f, (1f - newWNorm).coerceAtLeast(0f))
+                                        cropRight = (cropLeft + newWNorm).coerceAtMost(1f)
+                                        cropTop = (centerNormY - newHNorm / 2f).coerceIn(0f, (1f - newHNorm).coerceAtLeast(0f))
+                                        cropBottom = (cropTop + newHNorm).coerceAtMost(1f)
                                     }
                                 },
                                 label = {
                                     Text(
-                                        text = name,
+                                        text = label,
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                         )

@@ -1,5 +1,6 @@
 """Update checker and notification system for Media Viewer using GitHub Releases API."""
 
+import html as html_mod
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +33,32 @@ from app.localization import loc
 
 REPO_URL = "https://api.github.com/repos/edizdar/MediaViewer/releases/latest"
 RELEASE_PAGE_URL = "https://github.com/edizdar/MediaViewer/releases"
+
+_ORPHANED_THREADS: set[QThread] = set()
+
+
+def _is_https_url(url: str) -> bool:
+    """Return True if url is a well-formed https:// URL."""
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+        return parsed.scheme.lower() == "https" and bool(parsed.netloc)
+    except Exception:
+        return False
+
+
+def detach_running_thread(thread: QThread) -> None:
+    """Safely detach a still-running QThread so closing its parent widget never aborts Qt."""
+    if not thread.isRunning():
+        thread.deleteLater()
+        return
+    thread.setParent(None)
+    _ORPHANED_THREADS.add(thread)
+
+    def _cleanup() -> None:
+        _ORPHANED_THREADS.discard(thread)
+        thread.deleteLater()
+
+    thread.finished.connect(_cleanup)
 
 
 def parse_version(v_str: str) -> Tuple[int, ...]:
@@ -64,25 +92,26 @@ def is_installed_onedir() -> bool:
 
 def select_exe_asset_url(assets: list, fallback_url: str, prefer_installer: Optional[bool] = None) -> str:
     """Pick the matching release asset for the current platform (Windows .exe / Linux .AppImage|.deb|.tar.gz)."""
+    dict_assets = [a for a in assets if isinstance(a, dict)]
     if sys.platform.startswith("linux"):
         for ext in (".appimage", ".deb", ".tar.gz"):
-            for a in assets:
-                name_low = a.get("name", "").lower()
+            for a in dict_assets:
+                name_low = (a.get("name") or "").lower()
                 if name_low.endswith(ext):
-                    return a.get("browser_download_url", fallback_url)
+                    return a.get("browser_download_url") or fallback_url
         return fallback_url
 
     want_setup = is_installed_onedir() if prefer_installer is None else prefer_installer
-    exe_assets = [a for a in assets if a.get("name", "").lower().endswith(".exe")]
+    exe_assets = [a for a in dict_assets if (a.get("name") or "").lower().endswith(".exe")]
     if want_setup:
         for a in exe_assets:
-            if "setup" in a.get("name", "").lower():
-                return a.get("browser_download_url", fallback_url)
+            if "setup" in (a.get("name") or "").lower():
+                return a.get("browser_download_url") or fallback_url
         return fallback_url
     for a in exe_assets:
-        name_low = a.get("name", "").lower()
+        name_low = (a.get("name") or "").lower()
         if "setup" not in name_low:
-            return a.get("browser_download_url", fallback_url)
+            return a.get("browser_download_url") or fallback_url
     return fallback_url
 
 
@@ -96,14 +125,18 @@ def check_github_for_updates(timeout: int = 4) -> Optional[UpdateInfo]:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
-        tag = data.get("tag_name", "")
-        name = data.get("name", tag)
-        body = data.get("body", "")
-        html_url = data.get("html_url", RELEASE_PAGE_URL)
+        tag = str(data.get("tag_name") or "")
+        name = str(data.get("name") or tag)
+        body = str(data.get("body") or "")
+        raw_html_url = str(data.get("html_url") or RELEASE_PAGE_URL)
+        html_url = raw_html_url if _is_https_url(raw_html_url) else RELEASE_PAGE_URL
 
         # Find direct asset download URL matching installation type (Setup vs Portable)
         assets = data.get("assets", [])
-        download_url = select_exe_asset_url(assets, html_url)
+        if not isinstance(assets, list):
+            assets = []
+        raw_download_url = select_exe_asset_url(assets, html_url)
+        download_url = raw_download_url if _is_https_url(raw_download_url) else html_url
 
         latest_tuple = parse_version(tag)
         current_tuple = parse_version(__version__)
@@ -131,30 +164,40 @@ class UpdateCheckWorker(QThread):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
         info = check_github_for_updates(timeout=5)
+        if self._cancelled:
+            return
         if info is not None:
             if info.is_newer:
-                self.finished_check.emit(True, info, f"Yeni sürüm mevcut: {info.tag_name}")
+                self.finished_check.emit(True, info, loc("update_dialog_header").format(info.tag_name))
             else:
-                self.finished_check.emit(True, info, "En güncel sürümü kullanıyorsunuz.")
+                self.finished_check.emit(True, info, loc("update_already_latest").format(__version__))
         else:
-            self.finished_check.emit(False, None, "Güncelleme sunucusuna bağlanılamadı.")
+            self.finished_check.emit(False, None, loc("update_failed"))
 
 
 def can_self_update(download_url: str) -> bool:
-    """Return True if running as a frozen Windows .exe and download_url points to an .exe."""
-    return (
+    """Return True if running as a frozen Windows .exe and download_url points to an HTTPS .exe."""
+    if not (
         sys.platform == "win32"
         and bool(getattr(sys, "frozen", False))
         and Path(sys.executable).suffix.lower() == ".exe"
-        and download_url.lower().endswith(".exe")
-    )
+        and _is_https_url(download_url)
+    ):
+        return False
+    return urllib.parse.urlparse(download_url).path.lower().endswith(".exe")
 
 
 def _pick_temp_download_path(target_exe: Path) -> Path:
-    """Choose a writable temp path for downloading the new executable (prefer same directory)."""
+    """Choose a writable temp path for downloading the new executable."""
+    if is_installed_onedir():
+        return Path(tempfile.gettempdir()) / f"MediaViewer_Setup_update_{os.getpid()}.exe"
     candidate = target_exe.with_name(f"{target_exe.stem}.update_tmp.exe")
     try:
         candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -177,11 +220,21 @@ class UpdateDownloadWorker(QThread):
         self._download_url = download_url
         self._target_exe = target_exe
         self._cancelled = False
+        self._resp = None
 
     def cancel(self) -> None:
         self._cancelled = True
+        resp = self._resp
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
     def run(self) -> None:
+        if not _is_https_url(self._download_url):
+            self.finished_download.emit(False, "", "Invalid HTTPS download URL.")
+            return
         temp_path = _pick_temp_download_path(self._target_exe)
         try:
             req = urllib.request.Request(
@@ -189,6 +242,7 @@ class UpdateDownloadWorker(QThread):
                 headers={"User-Agent": "MediaViewer-Updater"},
             )
             with urllib.request.urlopen(req, timeout=30) as resp:
+                self._resp = resp
                 total_str = resp.headers.get("Content-Length")
                 total_bytes = int(total_str) if total_str and total_str.isdigit() else 0
                 downloaded = 0
@@ -207,6 +261,7 @@ class UpdateDownloadWorker(QThread):
                         if now - last_emit >= 0.1 or (total_bytes > 0 and downloaded >= total_bytes):
                             self.progress.emit(downloaded, total_bytes)
                             last_emit = now
+            self._resp = None
 
             if self._cancelled:
                 temp_path.unlink(missing_ok=True)
@@ -214,49 +269,57 @@ class UpdateDownloadWorker(QThread):
 
             # Validate downloaded executable
             if not temp_path.is_file():
-                self.finished_download.emit(False, "", "İndirilen dosya oluşturulamadı.")
+                self.finished_download.emit(False, "", loc("update_err_create"))
                 return
 
             actual_size = temp_path.stat().st_size
             if actual_size < 1_000_000:
                 temp_path.unlink(missing_ok=True)
-                self.finished_download.emit(False, "", "İndirilen dosya beklenenden küçük.")
+                self.finished_download.emit(False, "", loc("update_err_too_small"))
                 return
 
             if total_bytes > 0 and actual_size != total_bytes:
                 temp_path.unlink(missing_ok=True)
-                self.finished_download.emit(False, "", "İndirme eksik tamamlandı.")
+                self.finished_download.emit(False, "", loc("update_err_incomplete"))
                 return
 
             with open(temp_path, "rb") as check_f:
                 magic = check_f.read(2)
             if magic != b"MZ":
                 temp_path.unlink(missing_ok=True)
-                self.finished_download.emit(False, "", "Geçersiz Windows çalıştırılabilir dosyası.")
+                self.finished_download.emit(False, "", loc("update_err_invalid_exe"))
                 return
 
             self.progress.emit(actual_size, total_bytes or actual_size)
             self.finished_download.emit(True, str(temp_path), "")
         except Exception as e:
+            self._resp = None
             temp_path.unlink(missing_ok=True)
             if not self._cancelled:
                 self.finished_download.emit(False, "", str(e))
 
 
+def _escape_batch_value(value: str) -> str:
+    """Sanitize and escape a path for safe assignment inside `set "VAR=..."` in Windows .bat files."""
+    clean = value.replace("\r", "").replace("\n", "").replace('"', "")
+    return clean.replace("%", "%%")
+
+
 def _build_updater_batch_script(target_exe: Path, new_exe_path: Path, pid: int) -> str:
     """Build a UTF-8 Windows batch script that replaces target_exe after pid exits and relaunches it."""
-    target_str = str(target_exe)
-    new_str = str(new_exe_path)
+    target_str = _escape_batch_value(str(target_exe))
+    new_str = _escape_batch_value(str(new_exe_path))
+    safe_pid = int(pid)
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         f'set "TARGET={target_str}"\r\n'
         f'set "NEWFILE={new_str}"\r\n'
-        f'set "PID={pid}"\r\n'
+        f'set "PID={safe_pid}"\r\n'
         "\r\n"
         "set /a tries=0\r\n"
         ":wait_loop\r\n"
-        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+        'tasklist /FI "PID eq %PID%" /FO CSV /NH 2>nul | findstr /C:",\\"%PID%\\"," >nul\r\n'
         "if not errorlevel 1 (\r\n"
         "    set /a tries+=1\r\n"
         "    if %tries% LSS 25 (\r\n"
@@ -477,15 +540,19 @@ class UpdateDialog(QDialog):
     def _format_changelog_html(self, text: str) -> str:
         if not text:
             return loc("update_dialog_no_notes")
-        html = text.replace("\n", "<br>")
-        # bold
-        html = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", html)
-        return f"<div style='color: #cdd6f4;'>{html}</div>"
+        escaped = html_mod.escape(text)
+        formatted = escaped.replace("\r\n", "\n").replace("\n", "<br>")
+        formatted = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", formatted)
+        return f"<div style='color: #cdd6f4;'>{formatted}</div>"
 
     def _on_download_clicked(self) -> None:
         if not self._can_self_update or self._fallback_to_browser:
-            QDesktopServices.openUrl(QUrl(self._info.download_url))
+            if _is_https_url(self._info.download_url):
+                QDesktopServices.openUrl(QUrl(self._info.download_url))
             self.accept()
+            return
+
+        if self._download_worker is not None and self._download_worker.isRunning():
             return
 
         self._download_btn.setEnabled(False)
@@ -527,12 +594,12 @@ class UpdateDialog(QDialog):
             self._status_label.setStyleSheet("color: #a6e3a1; font-size: 12px;")
             self._status_label.setText(loc("update_applying"))
             self._later_btn.setEnabled(False)
-            QApplication.processEvents()
             try:
                 apply_windows_self_update(Path(temp_path))
+                self.accept()
                 app = QApplication.instance()
                 if app is not None:
-                    app.quit()
+                    QTimer.singleShot(0, app.quit)
                 return
             except Exception as e:
                 error_msg = str(e)
@@ -545,11 +612,29 @@ class UpdateDialog(QDialog):
         self._later_btn.setText(loc("update_dialog_later"))
         self._later_btn.setEnabled(True)
 
-    def reject(self) -> None:
-        if self._download_worker is not None and self._download_worker.isRunning():
-            self._download_worker.cancel()
-            self._download_worker.wait(2000)
-        super().reject()
+    def _cleanup_worker(self) -> None:
+        worker = self._download_worker
+        self._download_worker = None
+        if worker is not None:
+            try:
+                worker.progress.disconnect(self._on_download_progress)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                worker.finished_download.disconnect(self._on_download_finished)
+            except (RuntimeError, TypeError):
+                pass
+            if worker.isRunning():
+                worker.cancel()
+                worker.wait(1500)
+                if worker.isRunning():
+                    detach_running_thread(worker)
+                    return
+            worker.deleteLater()
+
+    def done(self, result: int) -> None:
+        self._cleanup_worker()
+        super().done(result)
 
 
 class UpdateNotificationBanner(QFrame):
@@ -640,20 +725,25 @@ class UpdateNotificationBanner(QFrame):
         layout.addWidget(self._download_btn)
 
         # Dismiss button
-        dismiss_btn = QPushButton("✕")
-        dismiss_btn.setObjectName("dismissBtn")
-        dismiss_btn.setToolTip("Bildirimi Kapat")
-        dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        dismiss_btn.clicked.connect(self.hide)
-        layout.addWidget(dismiss_btn)
+        self._dismiss_btn = QPushButton("✕")
+        self._dismiss_btn.setObjectName("dismissBtn")
+        self._dismiss_btn.setToolTip(loc("update_banner_dismiss_tip"))
+        self._dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._dismiss_btn.clicked.connect(self.hide)
+        layout.addWidget(self._dismiss_btn)
+
+    def retranslate_ui(self) -> None:
+        self._details_btn.setText(loc("update_banner_details"))
+        self._download_btn.setText(loc("update_banner_download"))
+        self._dismiss_btn.setToolTip(loc("update_banner_dismiss_tip"))
+        if self._info is not None:
+            self._msg_label.setText(
+                loc("update_banner_msg").format(self._info.tag_name, __version__)
+            )
 
     def show_update(self, info: UpdateInfo) -> None:
         self._info = info
-        self._msg_label.setText(
-            loc("update_banner_msg").format(info.tag_name, __version__)
-        )
-        self._details_btn.setText(loc("update_banner_details"))
-        self._download_btn.setText(loc("update_banner_download"))
+        self.retranslate_ui()
         self.show()
 
     def _on_details_clicked(self) -> None:

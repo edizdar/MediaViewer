@@ -78,6 +78,10 @@ class AdjustmentSlider(QWidget):
     def value(self) -> int:
         return self._slider.value()
 
+    def set_value(self, value: int) -> None:
+        self._slider.setValue(value)
+        self._value_label.setText(self._format_value(self._slider.value()))
+
     def reset(self) -> None:
         self._slider.setValue(self._default)
         self._value_label.setText(self._format_value(self._default))
@@ -218,7 +222,9 @@ class AdjustmentsPanel(QWidget):
         self._smart_btn.setText(loc("adj_smart_btn"))
         self._smart_btn.setToolTip(loc("adj_smart_tip"))
         self._reset_btn.setText(loc("adj_reset_btn"))
+        self._reset_btn.setToolTip(loc("adj_reset_btn"))
         self._save_btn.setText(loc("adj_save_btn"))
+        self._save_btn.setToolTip(loc("adj_save_btn"))
 
     def set_save_visible(self, visible: bool) -> None:
         """Show or hide the Save button (e.g. visible for images, hidden for videos)."""
@@ -243,10 +249,15 @@ class AdjustmentsPanel(QWidget):
 
     def apply_smart_enhance(self) -> None:
         """Apply an optimal balance of contrast, brightness, shadow lift, and crisp sharpness."""
-        self._brightness._slider.setValue(8)
-        self._contrast._slider.setValue(24)
-        self._gamma._slider.setValue(125)
-        self._sharpness._slider.setValue(35)
+        self._timer.stop()
+        for widget in (self._brightness, self._contrast, self._gamma, self._sharpness):
+            widget.blockSignals(True)
+        self._brightness.set_value(8)
+        self._contrast.set_value(24)
+        self._gamma.set_value(125)
+        self._sharpness.set_value(35)
+        for widget in (self._brightness, self._contrast, self._gamma, self._sharpness):
+            widget.blockSignals(False)
         self._emit_changes()
 
     def has_adjustments(self) -> bool:
@@ -264,6 +275,7 @@ class AdjustmentsPanel(QWidget):
         self._timer.start()
 
     def _emit_changes(self) -> None:
+        self._timer.stop()
         gamma = self._gamma.value() / 100.0
         self.adjustments_changed.emit(
             self._brightness.value(),

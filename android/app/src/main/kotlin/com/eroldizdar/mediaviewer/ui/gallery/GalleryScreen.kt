@@ -4,43 +4,22 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.view.KeyEvent as AndroidKeyEvent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DriveFileMove
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import com.eroldizdar.mediaviewer.data.SavedStream
-import com.eroldizdar.mediaviewer.data.StreamManager
-import com.eroldizdar.mediaviewer.util.M3uParser
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,34 +33,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Videocam
-import com.eroldizdar.mediaviewer.ui.components.BannerAdView
-import com.eroldizdar.mediaviewer.ui.dialogs.NetworkStreamDialog
-import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
-import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
-import com.eroldizdar.mediaviewer.ui.theme.AccentRed
-import com.eroldizdar.mediaviewer.ui.viewer.components.MediaInfoDialog
-import com.eroldizdar.mediaviewer.util.SettingsManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -90,66 +74,72 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.core.content.ContextCompat
-import android.widget.Toast
-import com.eroldizdar.mediaviewer.BuildConfig
-import com.eroldizdar.mediaviewer.util.AppUpdateInfo
-import com.eroldizdar.mediaviewer.util.UpdateChecker
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.res.painterResource
-import coil.request.videoFrameMillis
-import com.eroldizdar.mediaviewer.util.ThumbnailLoader
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
+import com.eroldizdar.mediaviewer.BuildConfig
 import com.eroldizdar.mediaviewer.R
+import com.eroldizdar.mediaviewer.data.SavedStream
+import com.eroldizdar.mediaviewer.data.StreamManager
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaType
 import com.eroldizdar.mediaviewer.model.MediaTypeFilter
+import com.eroldizdar.mediaviewer.ui.components.BannerAdView
+import com.eroldizdar.mediaviewer.ui.dialogs.NetworkStreamDialog
+import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import com.eroldizdar.mediaviewer.ui.theme.AccentAmber
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlueLight
+import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
+import com.eroldizdar.mediaviewer.ui.theme.AccentRed
 import com.eroldizdar.mediaviewer.ui.theme.ChipSelected
 import com.eroldizdar.mediaviewer.ui.theme.ChipUnselected
 import com.eroldizdar.mediaviewer.ui.theme.DarkBackground
@@ -158,7 +148,17 @@ import com.eroldizdar.mediaviewer.ui.theme.DarkSurfaceElevated
 import com.eroldizdar.mediaviewer.ui.theme.TextMuted
 import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
 import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
+import com.eroldizdar.mediaviewer.ui.viewer.components.MediaInfoDialog
 import com.eroldizdar.mediaviewer.ui.viewmodel.MediaViewModel
+import com.eroldizdar.mediaviewer.util.AppUpdateInfo
+import com.eroldizdar.mediaviewer.util.M3uParser
+import com.eroldizdar.mediaviewer.util.SettingsManager
+import com.eroldizdar.mediaviewer.util.ThumbnailLoader
+import com.eroldizdar.mediaviewer.util.UpdateChecker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -190,7 +190,8 @@ fun GalleryScreen(
 
     var savedStreams by remember { mutableStateOf(StreamManager.getSavedStreams(context)) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableStateOf(0) }
+    var updateDownloadProgress by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // Dedicated M3U / M3U8 Picker: persists read permission & saves to IPTV list permanently
     val m3uPickerLauncher = rememberLauncherForActivityResult(
@@ -228,10 +229,25 @@ fun GalleryScreen(
         }
     }
 
-    // Check permissions on start
+    // Check permissions on start and whenever returning from system Settings
     LaunchedEffect(Unit) {
         val hasPerms = checkMediaPermissions(context)
         viewModel.updatePermissionStatus(hasPerms, context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val hasPerms = checkMediaPermissions(context)
+                if (hasPerms && !viewModel.galleryState.value.hasPermission) {
+                    viewModel.updatePermissionStatus(true, context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -256,6 +272,17 @@ fun GalleryScreen(
         gridState.scrollToItem(0, 0)
         selectionMode = false
         selectedUris = emptySet()
+    }
+
+    // Prune stale URIs if mediaList updates while selection mode is active
+    LaunchedEffect(state.mediaList) {
+        if (selectedUris.isNotEmpty()) {
+            val validUris = state.mediaList.map { it.uriString }.toSet()
+            val pruned = selectedUris.intersect(validUris)
+            if (pruned.size != selectedUris.size) {
+                selectedUris = pruned
+            }
+        }
     }
 
     BackHandler(enabled = selectionMode) {
@@ -307,19 +334,22 @@ fun GalleryScreen(
                     },
                     title = {
                         Text(
-                            text = stringResource(R.string.selected_count, selectedUris.size),
+                            text = stringResource(R.string.selected_count, selectedItems.size),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     actions = {
                         IconButton(onClick = {
-                            selectedUris = if (selectedUris.size == state.mediaList.size && state.mediaList.isNotEmpty()) {
+                            val currentUris = state.mediaList.map { it.uriString }.toSet()
+                            selectedUris = if (currentUris.isNotEmpty() && selectedUris.containsAll(currentUris)) {
                                 emptySet()
                             } else {
-                                state.mediaList.map { it.uriString }.toSet()
+                                currentUris
                             }
                         }) {
                             Icon(
@@ -351,7 +381,7 @@ fun GalleryScreen(
                             }
                         }) {
                             Icon(
-                                imageVector = Icons.Default.DriveFileMove,
+                                imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
                                 contentDescription = stringResource(R.string.move),
                                 tint = AccentBlue
                             )
@@ -393,15 +423,19 @@ fun GalleryScreen(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp
-                                )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (state.mediaList.isNotEmpty()) {
+                            if (state.currentFilter != MediaTypeFilter.IPTV && state.mediaList.isNotEmpty()) {
                                 Text(
                                     text = stringResource(R.string.media_count_format, state.mediaList.size),
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         color = TextSecondary,
                                         fontSize = 11.sp
-                                    )
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -457,7 +491,7 @@ fun GalleryScreen(
                         IconButton(onClick = { showTopMenu = true }) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Menü",
+                                contentDescription = stringResource(R.string.menu),
                                 tint = TextPrimary
                             )
                         }
@@ -517,7 +551,7 @@ fun GalleryScreen(
                             )
 
                             DropdownMenuItem(
-                                text = { Text("Hakkında & Geliştirici") },
+                                text = { Text(stringResource(R.string.about_and_developer)) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Info,
@@ -547,7 +581,8 @@ fun GalleryScreen(
                 .padding(paddingValues)
         ) {
             // Update notification banner (when new version published on GitHub)
-            if (showUpdateBanner && updateInfo != null) {
+            val activeUpdate = updateInfo
+            if (showUpdateBanner && activeUpdate != null) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -562,7 +597,7 @@ fun GalleryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = stringResource(R.string.update_available_banner, updateInfo!!.tagName),
+                            text = stringResource(R.string.update_available_banner, activeUpdate.tagName),
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -572,23 +607,27 @@ fun GalleryScreen(
                             enabled = !isDownloadingUpdate,
                             onClick = {
                                 if (isDownloadingUpdate) return@TextButton
-                                val info = updateInfo ?: return@TextButton
                                 isDownloadingUpdate = true
                                 updateDownloadProgress = 0
                                 coroutineScope.launch {
-                                    val ok = UpdateChecker.downloadAndInstallApk(
-                                        context = context,
-                                        url = info.downloadUrl,
-                                        onProgress = { pct -> updateDownloadProgress = pct }
-                                    )
-                                    isDownloadingUpdate = false
+                                    val ok = try {
+                                        UpdateChecker.downloadAndInstallApk(
+                                            context = context,
+                                            url = activeUpdate.downloadUrl,
+                                            onProgress = { pct -> updateDownloadProgress = pct }
+                                        )
+                                    } catch (_: Exception) {
+                                        false
+                                    } finally {
+                                        isDownloadingUpdate = false
+                                    }
                                     if (!ok) {
                                         Toast.makeText(
                                             context,
                                             context.getString(R.string.update_download_error),
                                             Toast.LENGTH_SHORT
                                         ).show()
-                                        UpdateChecker.openDownloadUrl(context, info.downloadUrl)
+                                        UpdateChecker.openDownloadUrl(context, activeUpdate.downloadUrl)
                                     }
                                 }
                             }
@@ -645,18 +684,30 @@ fun GalleryScreen(
                             },
                             onOpenSavedStream = { stream ->
                                 val lowerUrl = stream.url.lowercase()
+                                val pathPart = lowerUrl.substringBefore('?')
                                 val isLocalContent = lowerUrl.startsWith("content://") || lowerUrl.startsWith("file://")
                                 val isM3uPlaylist = isLocalContent ||
-                                    lowerUrl.endsWith(".m3u") ||
-                                    stream.type.contains("M3U", ignoreCase = true)
+                                    pathPart.endsWith(".m3u") ||
+                                    lowerUrl.contains("type=m3u") ||
+                                    lowerUrl.contains("output=m3u") ||
+                                    lowerUrl.contains("/get.php") ||
+                                    stream.type.contains("M3U DOSYA", ignoreCase = true) ||
+                                    stream.type.contains("IPTV (M3U)", ignoreCase = true)
                                 if (isLocalContent) {
                                     viewModel.openExternalUri(context, Uri.parse(stream.url))
-                                } else if (isM3uPlaylist && !lowerUrl.endsWith(".m3u8")) {
+                                } else if (isM3uPlaylist && !pathPart.endsWith(".m3u8")) {
                                     coroutineScope.launch {
-                                        val parsed = M3uParser.parseFromUri(context, Uri.parse(stream.url))
-                                        if (parsed.isNotEmpty()) {
-                                            onItemClick(parsed, 0)
-                                        } else {
+                                        try {
+                                            val parsed = M3uParser.parseFromUri(context, Uri.parse(stream.url))
+                                                .filter { it.uriString.contains("://") }
+                                            if (parsed.isNotEmpty()) {
+                                                onItemClick(parsed, 0)
+                                            } else {
+                                                StreamManager.setBufferMode(context, stream.bufferMode)
+                                                onItemClick(listOf(stream.toMediaItem()), 0)
+                                            }
+                                        } catch (_: Exception) {
+                                            StreamManager.setBufferMode(context, stream.bufferMode)
                                             onItemClick(listOf(stream.toMediaItem()), 0)
                                         }
                                     }
@@ -816,7 +867,11 @@ fun GalleryScreen(
                 onCheckUpdates = {
                     coroutineScope.launch {
                         Toast.makeText(context, context.getString(R.string.checking_updates), Toast.LENGTH_SHORT).show()
-                        val info = UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
+                        val info = try {
+                            UpdateChecker.checkForUpdates(BuildConfig.VERSION_NAME)
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (info != null && info.isNewer) {
                             updateInfo = info
                             showUpdateBanner = true
@@ -847,7 +902,7 @@ fun GalleryScreen(
                                 .clip(RoundedCornerShape(8.dp))
                         )
                         Column {
-                            Text("Media Viewer", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text("v${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = AccentCyan)
                         }
                     }
@@ -855,14 +910,18 @@ fun GalleryScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Fotoğraf, video ve canlı ağ akışlarını (RTSP / HLS / M3U) tek çatı altında oynatabileceğiniz modern ve akıcı medya görüntüleyici.",
+                            text = stringResource(R.string.about_description),
                             fontSize = 13.sp,
                             color = TextSecondary
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text("👨‍💻 Geliştirici: Erol Dizdar", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text(
-                            "🌐 Web: https://www.eroldizdar.tr",
+                            text = "👨‍💻 ${stringResource(R.string.developer)}: ${stringResource(R.string.developer_name)}",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "🌐 ${stringResource(R.string.website)}: ${stringResource(R.string.website_url)}",
                             color = AccentCyan,
                             fontSize = 13.sp,
                             modifier = Modifier.clickable {
@@ -876,7 +935,7 @@ fun GalleryScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = { showAboutDialog = false }) {
-                        Text("Kapat")
+                        Text(stringResource(R.string.close))
                     }
                 }
             )
@@ -909,7 +968,12 @@ fun GalleryScreen(
                             tint = AccentBlue,
                             onClick = {
                                 contextMenuTarget = null
-                                onItemClick(state.mediaList, targetIndex)
+                                val freshIndex = state.mediaList.indexOfFirst { it.uriString == targetItem.uriString }
+                                if (freshIndex >= 0) {
+                                    onItemClick(state.mediaList, freshIndex)
+                                } else if (targetIndex in state.mediaList.indices) {
+                                    onItemClick(state.mediaList, targetIndex)
+                                }
                             }
                         )
                         GalleryActionMenuButton(
@@ -933,7 +997,7 @@ fun GalleryScreen(
                             }
                         )
                         GalleryActionMenuButton(
-                            icon = Icons.Default.DriveFileMove,
+                            icon = Icons.AutoMirrored.Filled.DriveFileMove,
                             label = stringResource(R.string.move),
                             tint = AccentBlue,
                             onClick = {
@@ -1078,8 +1142,14 @@ fun GalleryScreen(
         // Destination Folder Picker for Copy / Move
         val activeFileOp = fileOpMode
         if (activeFileOp != null && fileOpTargets.isNotEmpty()) {
-            val suggestedFolders = remember(activeFileOp) { viewModel.repository.listSuggestedFolders() }
+            var suggestedFolders by remember(activeFileOp) { mutableStateOf<List<String>>(emptyList()) }
             var customFolderName by remember(activeFileOp) { mutableStateOf("") }
+
+            LaunchedEffect(activeFileOp) {
+                suggestedFolders = withContext(Dispatchers.IO) {
+                    viewModel.repository.listSuggestedFolders()
+                }
+            }
 
             AlertDialog(
                 onDismissRequest = {
@@ -1125,39 +1195,52 @@ fun GalleryScreen(
                                     onClick = {
                                         val targets = fileOpTargets
                                         val mode = activeFileOp
-                                        val cleanSub = customFolderName.trim().trim('/').replace("\\", "")
+                                        val cleanSub = customFolderName
+                                            .replace(Regex("[\\\\/:*?\"<>|]"), "")
+                                            .replace("..", "")
+                                            .trim()
                                         val destDir = if (cleanSub.isNotEmpty()) "$folderRel/$cleanSub" else folderRel
                                         fileOpMode = null
                                         fileOpTargets = emptyList()
                                         isFileOpRunning = true
                                         coroutineScope.launch {
-                                            val result = viewModel.copyItems(context, targets, destDir)
-                                            isFileOpRunning = false
-                                            selectionMode = false
-                                            selectedUris = emptySet()
-                                            if (mode == "MOVE") {
-                                                if (result.copied.isNotEmpty()) {
-                                                    onDeleteItems(result.copied)
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.move_success, result.copied.size),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                            try {
+                                                val result = viewModel.copyItems(context, targets, destDir)
+                                                selectionMode = false
+                                                selectedUris = emptySet()
+                                                if (mode == "MOVE") {
+                                                    if (result.copied.isNotEmpty()) {
+                                                        // Refresh gallery so newly copied items are visible even if user declines delete consent
+                                                        viewModel.loadMedia(context)
+                                                        if (result.failed.isNotEmpty()) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.copy_partial, result.copied.size, result.failed.size),
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                        // Delegate deletion to Activity; it shows completion toast after consent succeeds
+                                                        onDeleteItems(result.copied)
+                                                    } else {
+                                                        Toast.makeText(
+                                                            context,
+                                                            context.getString(R.string.copy_partial, 0, result.failed.size),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
                                                 } else {
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.copy_partial, 0, result.failed.size),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    viewModel.loadMedia(context)
+                                                    val msg = if (result.failed.isEmpty()) {
+                                                        context.getString(R.string.copy_success, result.copied.size)
+                                                    } else {
+                                                        context.getString(R.string.copy_partial, result.copied.size, result.failed.size)
+                                                    }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 }
-                                            } else {
-                                                viewModel.loadMedia(context)
-                                                val msg = if (result.failed.isEmpty()) {
-                                                    context.getString(R.string.copy_success, result.copied.size)
-                                                } else {
-                                                    context.getString(R.string.copy_partial, result.copied.size, result.failed.size)
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, context.getString(R.string.file_op_failed), Toast.LENGTH_SHORT).show()
+                                            } finally {
+                                                isFileOpRunning = false
                                             }
                                         }
                                     }
@@ -1397,7 +1480,7 @@ private fun IptvTabContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PlaylistPlay,
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                         contentDescription = null,
                         tint = AccentCyan,
                         modifier = Modifier.size(26.dp)
@@ -1481,13 +1564,15 @@ private fun IptvTabContent(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = { onDeleteSavedStream(stream) }) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = stringResource(R.string.delete),
-                        tint = AccentRed.copy(alpha = 0.85f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (!stream.id.startsWith("sample_")) {
+                    IconButton(onClick = { onDeleteSavedStream(stream) }) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = stringResource(R.string.delete),
+                            tint = AccentRed.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1582,7 +1667,11 @@ private fun MediaThumbnailItem(
             )
             .onFocusChanged {
                 isFocused = it.isFocused
-                if (it.isFocused) onFocused()
+                if (it.isFocused) {
+                    onFocused()
+                } else {
+                    longPressConsumed = false
+                }
             }
             .onPreviewKeyEvent { event ->
                 val keyCode = event.nativeKeyEvent.keyCode
@@ -1798,9 +1887,11 @@ private fun MediaThumbnailItem(
 private fun VideoThumbnailView(item: MediaItem) {
     val context = LocalContext.current
     var bitmap by remember(item.uriString) { mutableStateOf<Bitmap?>(null) }
+    var loadFinished by remember(item.uriString) { mutableStateOf(false) }
 
     LaunchedEffect(item.uriString) {
         bitmap = ThumbnailLoader.loadVideoThumbnail(context, item.uri)
+        loadFinished = true
     }
 
     val currentBmp = bitmap
@@ -1811,13 +1902,16 @@ private fun VideoThumbnailView(item: MediaItem) {
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
-    } else {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+    } else if (loadFinished) {
+        val fallbackRequest = remember(context, item.uriString) {
+            ImageRequest.Builder(context)
                 .data(item.uri)
                 .videoFrameMillis(1000)
                 .crossfade(true)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = fallbackRequest,
             contentDescription = item.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

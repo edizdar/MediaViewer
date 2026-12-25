@@ -138,27 +138,22 @@ class ImageViewer(QGraphicsView):
 
     def load_image(self, path: str | Path) -> bool:
         """Load and display a static, animated, or multi-page image. Returns True on success."""
-        self.cancel_crop()
-        self._anim_timer.stop()
-        self._frames = []
-        self._durations_ms = []
-        self._frame_index = 0
-        self._is_animated = False
-        self._is_multipage = False
-        self._anim_playing = False
-        self._adj_params = (0, 0, 1.0, 0)
-        self._anim_bar.hide()
-
         path = Path(path)
         loaded = load_media_image(path)
         if loaded is None or not loaded.frames:
             return False
 
+        self.cancel_crop()
+        self._anim_timer.stop()
         self._frames = loaded.frames
         self._durations_ms = loaded.durations_ms
+        self._frame_index = 0
         self._is_animated = loaded.is_animated and len(self._frames) > 1
         self._is_multipage = loaded.is_multipage and len(self._frames) > 1
-        self._frame_index = 0
+        self._anim_playing = False
+        self._anim_speed = 1.0
+        self._adj_params = (0, 0, 1.0, 0)
+        self._anim_bar.hide()
 
         # Store first frame for color adjustments
         self._original_image = self._frames[0]
@@ -286,6 +281,8 @@ class ImageViewer(QGraphicsView):
             self._scene.setSceneRect(new_rect)
         if self._fit_mode and new_rect.size() != prev_rect.size():
             self.fit_to_window()
+        if new_rect.size() != prev_rect.size():
+            self.image_loaded.emit(self._original_image.width(), self._original_image.height())
         self._update_anim_counter()
 
     def _update_anim_counter(self) -> None:
@@ -307,7 +304,7 @@ class ImageViewer(QGraphicsView):
 
     def toggle_animation(self) -> None:
         """Play or pause animated image playback."""
-        if not self._is_animated or len(self._frames) <= 1:
+        if self.is_cropping or not self._is_animated or len(self._frames) <= 1:
             return
         self._anim_playing = not self._anim_playing
         if self._anim_playing:
@@ -321,7 +318,7 @@ class ImageViewer(QGraphicsView):
 
     def step_frame(self, delta: int) -> None:
         """Step forward or backward by delta frames/pages (pauses animation)."""
-        if len(self._frames) <= 1:
+        if self.is_cropping or len(self._frames) <= 1:
             return
         if self._is_animated and self._anim_playing:
             self._anim_playing = False
@@ -351,6 +348,9 @@ class ImageViewer(QGraphicsView):
         self._anim_next_btn.setToolTip(loc("anim_next_frame_tip"))
         self._anim_speed_btn.setToolTip(loc("anim_speed_tip"))
         self._anim_play_btn.setToolTip(loc("anim_pause_tip") if self._anim_playing else loc("anim_play_tip"))
+        if self._crop_hud is not None:
+            self._crop_hud.retranslate_ui()
+            self._update_crop_hud_pos()
         if self._frames:
             self._update_anim_counter()
 
@@ -360,18 +360,22 @@ class ImageViewer(QGraphicsView):
             return
 
         self._fit_mode = True
+        viewport_rect = self.viewport().rect()
+        scene_rect = self._scene.sceneRect()
+
+        if (
+            scene_rect.width() <= 0
+            or scene_rect.height() <= 0
+            or viewport_rect.width() <= 0
+            or viewport_rect.height() <= 0
+        ):
+            return
+
         self.resetTransform()
 
         # Apply rotation
         if self._rotation != 0:
             self.rotate(self._rotation)
-
-        # Calculate fit scale
-        viewport_rect = self.viewport().rect()
-        scene_rect = self._scene.sceneRect()
-
-        if scene_rect.width() == 0 or scene_rect.height() == 0:
-            return
 
         # Account for rotation when calculating dimensions
         if self._rotation in (90, 270):
@@ -381,10 +385,12 @@ class ImageViewer(QGraphicsView):
             scale_x = viewport_rect.width() / scene_rect.width()
             scale_y = viewport_rect.height() / scene_rect.height()
 
-        scale = min(scale_x, scale_y, 1.0)  # Don't upscale beyond 100%
+        scale = max(1e-4, min(scale_x, scale_y, 1.0))  # Don't upscale beyond 100%
 
         self.scale(scale, scale)
         self._zoom_factor = scale
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
         self.centerOn(self._pixmap_item)
         self.zoom_changed.emit(self._zoom_factor)
 
@@ -400,6 +406,8 @@ class ImageViewer(QGraphicsView):
             self.rotate(self._rotation)
 
         self._zoom_factor = 1.0
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
         self.zoom_changed.emit(self._zoom_factor)
         self.centerOn(self._pixmap_item)
 
@@ -417,9 +425,14 @@ class ImageViewer(QGraphicsView):
             return
 
         self._fit_mode = False
-        ratio = factor / self._zoom_factor
-        self.scale(ratio, ratio)
-        self._zoom_factor = factor
+        clamped = max(self.ZOOM_MIN, min(float(factor), self.ZOOM_MAX))
+        self.resetTransform()
+        if self._rotation != 0:
+            self.rotate(self._rotation)
+        self.scale(clamped, clamped)
+        self._zoom_factor = clamped
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
         self.zoom_changed.emit(self._zoom_factor)
 
     def rotate_cw(self) -> None:
@@ -445,18 +458,24 @@ class ImageViewer(QGraphicsView):
 
     def _apply_zoom(self, factor: float) -> None:
         """Apply a relative zoom factor."""
-        if self._pixmap_item is None:
+        if self._pixmap_item is None or self._zoom_factor <= 0:
             return
 
         self._fit_mode = False
-        new_zoom = self._zoom_factor * factor
+        if factor > 1.0:
+            new_zoom = min(self._zoom_factor * factor, self.ZOOM_MAX)
+        else:
+            min_zoom = min(self.ZOOM_MIN, self._zoom_factor)
+            new_zoom = max(self._zoom_factor * factor, min_zoom)
 
-        # Clamp zoom level
-        if new_zoom < self.ZOOM_MIN or new_zoom > self.ZOOM_MAX:
+        if abs(new_zoom - self._zoom_factor) < 1e-6:
             return
 
-        self.scale(factor, factor)
+        step = new_zoom / self._zoom_factor
+        self.scale(step, step)
         self._zoom_factor = new_zoom
+        if self._crop_item is not None:
+            self._crop_item.prepareGeometryChange()
 
         # Keep centered when image fits within viewport or when zooming out
         rect = self.mapFromScene(self._scene.sceneRect()).boundingRect()
@@ -539,6 +558,13 @@ class ImageViewer(QGraphicsView):
             self.double_clicked.emit()
         super().mouseDoubleClickEvent(event)
 
+    def showEvent(self, event) -> None:
+        """Fit image when view becomes visible if still in fit mode."""
+        super().showEvent(event)
+        if self._fit_mode and self._pixmap_item is not None and not self.is_cropping:
+            self.fit_to_window()
+        self._update_anim_bar_pos()
+
     def resizeEvent(self, event) -> None:
         """Re-fit image when the widget is resized (if in fit mode) and reposition HUD."""
         super().resizeEvent(event)
@@ -562,24 +588,34 @@ class ImageViewer(QGraphicsView):
         if self.is_cropping:
             return
 
-        # Pause animation while cropping so the selected frame stays still
+        # Pause animation and hide anim/page bar while cropping so active frame stays fixed
         if self._is_animated and self._anim_playing:
             self._anim_playing = False
             self._anim_timer.stop()
             self._anim_play_btn.setText("▶")
             self._anim_play_btn.setToolTip(loc("anim_play_tip"))
+        self._anim_bar.hide()
 
         # If rotated, bake the rotation into original_image (and all frames) so coordinates match 1:1
         if self._rotation != 0:
             t = QTransform()
             t.rotate(self._rotation)
             if self._frames:
-                self._frames = [f.transformed(t) for f in self._frames]
+                self._frames = [
+                    f.transformed(t).convertToFormat(QImage.Format.Format_ARGB32)
+                    for f in self._frames
+                ]
                 self._original_image = self._frames[self._frame_index]
             else:
-                self._original_image = self._original_image.transformed(t)
+                self._original_image = self._original_image.transformed(t).convertToFormat(
+                    QImage.Format.Format_ARGB32
+                )
             self._rotation = 0
-            self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
+            b, c, g, s = self._adj_params
+            if b != 0 or c != 0 or abs(g - 1.0) >= 0.01 or s != 0:
+                self.apply_adjustments(b, c, g, s)
+            else:
+                self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
             self._scene.setSceneRect(QRectF(self._original_image.rect()))
             self.fit_to_window()
 
@@ -608,12 +644,18 @@ class ImageViewer(QGraphicsView):
         if self._crop_item is not None:
             if self._crop_item.scene() == self._scene:
                 self._scene.removeItem(self._crop_item)
+            self._crop_item.deleteLater()
             self._crop_item = None
 
         if self._crop_hud is not None:
             self._crop_hud.hide()
             self._crop_hud.deleteLater()
             self._crop_hud = None
+
+        if self._frames and (self._is_animated or self._is_multipage):
+            self._update_anim_bar_pos()
+            self._anim_bar.show()
+            self._anim_bar.raise_()
 
         self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
 
@@ -645,11 +687,17 @@ class ImageViewer(QGraphicsView):
                 self._frames = [cropped]
 
             self._original_image = cropped
-            self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
+            b, c, g, s = self._adj_params
+            if b != 0 or c != 0 or abs(g - 1.0) >= 0.01 or s != 0:
+                self.apply_adjustments(b, c, g, s)
+            else:
+                self._pixmap_item.setPixmap(QPixmap.fromImage(self._original_image))
             self._scene.setSceneRect(QRectF(self._original_image.rect()))
             self.fit_to_window()
             if self._frames and (self._is_animated or self._is_multipage):
                 self._update_anim_counter()
+                self._anim_bar.show()
+                self._anim_bar.raise_()
             self.image_loaded.emit(cropped.width(), cropped.height())
             self.crop_applied.emit()
         else:
@@ -683,9 +731,21 @@ class ImageViewer(QGraphicsView):
         return self._zoom_factor
 
     def get_current_image(self) -> Optional[QImage]:
-        """Return the current displayed QImage (including any applied color adjustments)."""
+        """Return the current displayed QImage (including applied adjustments and rotation)."""
         if self._pixmap_item is not None:
-            return self._pixmap_item.pixmap().toImage()
+            img = self._pixmap_item.pixmap().toImage()
+            if self._rotation != 0 and not img.isNull():
+                img = img.transformed(QTransform().rotate(self._rotation))
+            return img
+        return None
+
+    def get_original_image(self) -> Optional[QImage]:
+        """Return the unadjusted QImage (respecting active rotation)."""
+        if self._original_image is not None and not self._original_image.isNull():
+            img = self._original_image
+            if self._rotation != 0:
+                img = img.transformed(QTransform().rotate(self._rotation))
+            return img
         return None
 
     def apply_adjustments(
@@ -731,8 +791,12 @@ class ImageViewer(QGraphicsView):
         lut = np.clip(val + 0.5, 0, 255).astype(np.uint8)
 
         # ── Apply LUT to pixel data via NumPy vectorized indexing ──
-        img = self._original_image  # ARGB32
+        img = self._original_image
+        if img.format() != QImage.Format.Format_ARGB32:
+            img = img.convertToFormat(QImage.Format.Format_ARGB32)
         w, h = img.width(), img.height()
+        if w <= 0 or h <= 0:
+            return
         bpl = img.bytesPerLine()
 
         raw = img.bits()
@@ -750,7 +814,7 @@ class ImageViewer(QGraphicsView):
             import cv2
             sigma = 1.0 + (sharpness / 100.0) * 1.5
             amount = (sharpness / 100.0) * 1.8
-            bgr = out_pixels[:, :, :3]
+            bgr = np.ascontiguousarray(out_pixels[:, :, :3])
             blurred = cv2.GaussianBlur(bgr, (0, 0), sigma)
             sharpened = cv2.addWeighted(bgr, 1.0 + amount, blurred, -amount, 0)
             out_pixels[:, :, :3] = np.clip(sharpened, 0, 255).astype(np.uint8)

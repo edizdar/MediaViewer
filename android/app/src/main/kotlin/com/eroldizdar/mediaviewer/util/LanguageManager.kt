@@ -51,7 +51,14 @@ object LanguageManager {
         }
         Locale.setDefault(locale)
 
-        val resources = context.resources
+        updateResourcesLocale(context.resources, locale)
+        val appResources = context.applicationContext?.resources
+        if (appResources != null && appResources !== context.resources) {
+            updateResourcesLocale(appResources, locale)
+        }
+    }
+
+    private fun updateResourcesLocale(resources: Resources, locale: Locale) {
         val config = Configuration(resources.configuration)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             config.setLocales(LocaleList(locale))

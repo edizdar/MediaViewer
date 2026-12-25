@@ -8,10 +8,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +31,7 @@ import com.eroldizdar.mediaviewer.model.MediaItem
 @Composable
 fun PhotoView(
     item: MediaItem,
+    isCurrentPage: Boolean = true,
     rotation: Float = 0f,
     isFlipped: Boolean = false,
     onToggleControls: () -> Unit,
@@ -36,19 +39,33 @@ fun PhotoView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(item.uriString) { mutableFloatStateOf(1f) }
+    var offset by remember(item.uriString) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
+    val currentOnToggleControls by rememberUpdatedState(onToggleControls)
+
+    LaunchedEffect(item.uriString, isCurrentPage) {
+        if (!isCurrentPage) {
+            scale = 1f
+            offset = Offset.Zero
+        } else {
+            currentOnZoomChanged(scale > 1.05f)
+        }
+    }
 
     val transformableState = rememberTransformableState { zoomChange, panChange, _ ->
-        val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+        val safeZoom = if (zoomChange.isFinite() && zoomChange > 0f) zoomChange else 1f
+        val newScale = (scale * safeZoom).coerceIn(1f, 5f)
         scale = newScale
         val isZoomed = newScale > 1.05f
-        onZoomChanged(isZoomed)
+        currentOnZoomChanged(isZoomed)
 
-        if (isZoomed && containerSize.width > 0 && containerSize.height > 0) {
-            val maxOffsetX = (containerSize.width * (scale - 1)) / 2f
-            val maxOffsetY = (containerSize.height * (scale - 1)) / 2f
+        if (isZoomed && containerSize.width > 0 && containerSize.height > 0 &&
+            panChange.x.isFinite() && panChange.y.isFinite()
+        ) {
+            val maxOffsetX = ((containerSize.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
+            val maxOffsetY = ((containerSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
             offset = Offset(
                 x = (offset.x + panChange.x * scale).coerceIn(-maxOffsetX, maxOffsetX),
                 y = (offset.y + panChange.y * scale).coerceIn(-maxOffsetY, maxOffsetY)
@@ -65,15 +82,16 @@ fun PhotoView(
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { onToggleControls() },
+                onClick = { currentOnToggleControls() },
                 onDoubleClick = {
                     if (scale > 1.05f) {
                         scale = 1f
                         offset = Offset.Zero
-                        onZoomChanged(false)
+                        currentOnZoomChanged(false)
                     } else {
                         scale = 2.5f
-                        onZoomChanged(true)
+                        offset = Offset.Zero
+                        currentOnZoomChanged(true)
                     }
                 }
             )
@@ -83,19 +101,25 @@ fun PhotoView(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val lowerName = item.name.lowercase()
-        val lowerMime = item.mimeType.lowercase()
-        val isAnimatedCandidate = lowerName.endsWith(".gif") ||
-            lowerName.endsWith(".webp") ||
-            lowerName.endsWith(".apng") ||
-            lowerName.endsWith(".jxl") ||
-            lowerMime in setOf("image/gif", "image/webp", "image/apng", "image/jxl")
+        val isAnimatedCandidate = remember(item.name, item.mimeType) {
+            val lowerName = item.name.lowercase()
+            val lowerMime = item.mimeType.lowercase()
+            lowerName.endsWith(".gif") ||
+                lowerName.endsWith(".webp") ||
+                lowerName.endsWith(".apng") ||
+                lowerName.endsWith(".jxl") ||
+                lowerMime in setOf("image/gif", "image/webp", "image/apng", "image/jxl")
+        }
 
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        val imageRequest = remember(context, item.uriString, isAnimatedCandidate) {
+            ImageRequest.Builder(context)
                 .data(item.uri)
                 .crossfade(!isAnimatedCandidate)
-                .build(),
+                .build()
+        }
+
+        AsyncImage(
+            model = imageRequest,
             contentDescription = item.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier

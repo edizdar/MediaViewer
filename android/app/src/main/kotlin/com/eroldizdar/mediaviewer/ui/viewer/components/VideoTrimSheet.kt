@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
@@ -36,9 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.eroldizdar.mediaviewer.R
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.DarkBorder
@@ -48,6 +52,7 @@ import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
 import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
 import com.eroldizdar.mediaviewer.util.VideoTrimmer
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,12 +66,13 @@ fun VideoTrimSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val validDuration = if (totalDurationMs > 0) totalDurationMs else (item.durationMs.takeIf { it > 0 } ?: 60000L)
-    var sliderPosition by remember { mutableStateOf(0f..validDuration.toFloat()) }
-    var isTrimming by remember { mutableStateOf(false) }
+    val validDuration = (if (totalDurationMs > 0L) totalDurationMs else (item.durationMs.takeIf { it > 0L } ?: 60_000L))
+        .coerceAtLeast(1000L)
+    var sliderPosition by remember(item.uriString, validDuration) { mutableStateOf(0f..validDuration.toFloat()) }
+    var isTrimming by remember(item.uriString) { mutableStateOf(false) }
 
-    val startMs = sliderPosition.start.toLong()
-    val endMs = sliderPosition.endInclusive.toLong()
+    val startMs = sliderPosition.start.toLong().coerceIn(0L, validDuration)
+    val endMs = sliderPosition.endInclusive.toLong().coerceIn(startMs, validDuration)
     val selectedDurationMs = (endMs - startMs).coerceAtLeast(0L)
 
     ModalBottomSheet(
@@ -77,6 +83,7 @@ fun VideoTrimSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
@@ -95,7 +102,7 @@ fun VideoTrimSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Video Kırpıcı (Trimmer)",
+                        text = stringResource(R.string.video_trimmer_title),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
@@ -107,7 +114,11 @@ fun VideoTrimSheet(
                     onClick = { if (!isTrimming) onDismiss() },
                     enabled = !isTrimming
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = TextSecondary)
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.close),
+                        tint = TextSecondary
+                    )
                 }
             }
 
@@ -119,17 +130,17 @@ fun VideoTrimSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("Başlangıç", color = TextMuted, fontSize = 12.sp)
+                    Text(stringResource(R.string.trim_start), color = TextMuted, fontSize = 12.sp)
                     Text(formatMillis(startMs), color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Kırpılacak Süre", color = AccentBlue, fontSize = 12.sp)
+                    Text(stringResource(R.string.trim_duration), color = AccentBlue, fontSize = 12.sp)
                     Text(formatMillis(selectedDurationMs), color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("Bitiş", color = TextMuted, fontSize = 12.sp)
+                    Text(stringResource(R.string.trim_end), color = TextMuted, fontSize = 12.sp)
                     Text(formatMillis(endMs), color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
             }
@@ -142,6 +153,7 @@ fun VideoTrimSheet(
                 onValueChange = { range ->
                     sliderPosition = range
                 },
+                enabled = !isTrimming,
                 valueRange = 0f..validDuration.toFloat(),
                 colors = SliderDefaults.colors(
                     thumbColor = AccentBlue,
@@ -156,37 +168,43 @@ fun VideoTrimSheet(
             // Action button
             Button(
                 onClick = {
+                    if (isTrimming) return@Button
                     isTrimming = true
                     scope.launch {
-                        val savedUri = VideoTrimmer.trimVideo(
-                            context = context,
-                            inputUri = item.uri,
-                            startMs = startMs,
-                            endMs = endMs,
-                            originalName = item.name
-                        )
-                        isTrimming = false
-                        if (savedUri != null) {
-                            Toast.makeText(context, "Kırpılan video kaydedildi!", Toast.LENGTH_SHORT).show()
-                            onSaved()
-                            onDismiss()
-                        } else {
-                            Toast.makeText(context, "Video kırpılamadı!", Toast.LENGTH_SHORT).show()
+                        try {
+                            val savedUri = VideoTrimmer.trimVideo(
+                                context = context,
+                                inputUri = item.uri,
+                                startMs = startMs,
+                                endMs = endMs,
+                                originalName = item.name
+                            )
+                            if (savedUri != null) {
+                                Toast.makeText(context, context.getString(R.string.video_trim_saved), Toast.LENGTH_SHORT).show()
+                                onSaved()
+                                onDismiss()
+                            } else {
+                                Toast.makeText(context, context.getString(R.string.video_trim_failed), Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (_: Exception) {
+                            Toast.makeText(context, context.getString(R.string.video_trim_failed), Toast.LENGTH_SHORT).show()
+                        } finally {
+                            isTrimming = false
                         }
                     }
                 },
-                enabled = !isTrimming && selectedDurationMs > 500,
+                enabled = !isTrimming && selectedDurationMs >= 500L,
                 colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 if (isTrimming) {
                     CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("Kırpılıyor, lütfen bekleyin...")
+                    Text(stringResource(R.string.trimming_wait))
                 } else {
                     Icon(Icons.Default.ContentCut, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Videonun Bu Kısmını Kes ve Kaydet")
+                    Text(stringResource(R.string.trim_and_save))
                 }
             }
 
@@ -202,8 +220,8 @@ private fun formatMillis(millis: Long): String {
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
     return if (hours > 0) {
-        String.format("%d:%02d:%02d", hours, minutes, seconds)
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
-        String.format("%02d:%02d", minutes, seconds)
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 }

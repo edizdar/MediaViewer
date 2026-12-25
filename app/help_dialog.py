@@ -1,5 +1,8 @@
 """Help and User Guide dialog with FAQ and feature documentation."""
 
+import sys
+from typing import Optional
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
@@ -9,11 +12,16 @@ from PySide6.QtWidgets import (
     QTextBrowser,
     QPushButton,
     QLabel,
-    QDialogButtonBox,
     QMessageBox,
 )
 from app import __version__, APP_NAME
-from app.updater import UpdateCheckWorker, UpdateDialog, UpdateInfo
+from app.updater import (
+    UpdateCheckWorker,
+    UpdateDialog,
+    UpdateInfo,
+    detach_running_thread,
+    is_installed_onedir,
+)
 from app.localization import loc, get_localization
 
 
@@ -22,6 +30,7 @@ class HelpDialog(QDialog):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._update_worker: Optional[UpdateCheckWorker] = None
         self.setWindowTitle(f"{APP_NAME} — {loc('help_title')}")
         self.resize(760, 560)
         self.setMinimumSize(600, 420)
@@ -161,6 +170,8 @@ class HelpDialog(QDialog):
         layout.addLayout(bottom_bar)
 
     def _manual_check_update(self) -> None:
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
         self._check_update_btn.setEnabled(False)
         self._check_update_btn.setText(loc("checking_updates"))
 
@@ -169,10 +180,16 @@ class HelpDialog(QDialog):
         self._update_worker.start()
 
     def _on_manual_check_finished(
-        self, success: bool, info: UpdateInfo, msg: str
+        self, success: bool, info: Optional[UpdateInfo], msg: str
     ) -> None:
         self._check_update_btn.setEnabled(True)
         self._check_update_btn.setText(loc("check_updates"))
+        worker = self._update_worker
+        self._update_worker = None
+        if worker is not None:
+            if worker.isRunning():
+                worker.wait(500)
+            detach_running_thread(worker)
 
         if success and info:
             if info.is_newer:
@@ -191,6 +208,24 @@ class HelpDialog(QDialog):
                 loc("update_failed"),
             )
 
+    def done(self, result: int) -> None:
+        worker = self._update_worker
+        self._update_worker = None
+        if worker is not None:
+            try:
+                worker.finished_check.disconnect(self._on_manual_check_finished)
+            except (RuntimeError, TypeError):
+                pass
+            if worker.isRunning():
+                worker.cancel()
+                worker.wait(200)
+                if worker.isRunning():
+                    detach_running_thread(worker)
+                    super().done(result)
+                    return
+            worker.deleteLater()
+        super().done(result)
+
     def _get_shortcuts_html(self) -> str:
         css = """
         <style>
@@ -208,14 +243,16 @@ class HelpDialog(QDialog):
             <h3>🖼️ Photo Viewing & Editing</h3>
             <table>
                 <tr><th>Shortcut</th><th>Description</th></tr>
-                <tr><td><kbd>Mouse Wheel</kbd></td><td>Center-based zoom in / zoom out</td></tr>
+                <tr><td><kbd>Mouse Wheel</kbd> / <kbd>Ctrl + +/-</kbd></td><td>Zoom in / zoom out</td></tr>
                 <tr><td><kbd>Left Click Drag</kbd></td><td>Pan zoomed image</td></tr>
-                <tr><td><kbd>F</kbd></td><td>Fit image to window</td></tr>
-                <tr><td><kbd>0</kbd></td><td>Original 1:1 pixel size (100% Zoom)</td></tr>
-                <tr><td><kbd>R</kbd> / <kbd>L</kbd></td><td>Rotate 90° Clockwise / Counter-Clockwise</td></tr>
+                <tr><td><kbd>Ctrl + F</kbd></td><td>Fit image to window</td></tr>
+                <tr><td><kbd>Ctrl + 0</kbd></td><td>Original 1:1 pixel size (100% Zoom)</td></tr>
+                <tr><td><kbd>R</kbd> / <kbd>Shift + R</kbd></td><td>Rotate 90° Clockwise / Counter-Clockwise</td></tr>
                 <tr><td><kbd>C</kbd></td><td>Toggle crop mode (interactive aspect ratios)</td></tr>
+                <tr><td><kbd>Ctrl + E</kbd></td><td><b>Photo Studio Editor</b> (Filters, Light, Markup, Background)</td></tr>
                 <tr><td><kbd>Ctrl + J</kbd></td><td>Color adjustments panel (Brightness, Contrast, Gamma, Sharpness)</td></tr>
                 <tr><td><kbd>Ctrl + Shift + U</kbd></td><td><b>Smart HD Upscale (2x / 4x Lanczos-4)</b></td></tr>
+                <tr><td><kbd>,</kbd> / <kbd>.</kbd></td><td>Previous / Next frame (Animated GIF / WebP / Multi-page TIFF)</td></tr>
                 <tr><td><kbd>Delete</kbd></td><td>Send current file to Recycle Bin with confirmation</td></tr>
             </table>
 
@@ -226,11 +263,9 @@ class HelpDialog(QDialog):
                 <tr><td><kbd>Ctrl + R</kbd></td><td><b>🔴 Record / Stop Live Network Stream</b> (RTSP / M3U)</td></tr>
                 <tr><td><kbd>E</kbd></td><td><b>✨ Live Smart Video Enhancement (Vibrant & Sharp Mode)</b></td></tr>
                 <tr><td><kbd>S</kbd></td><td><b>📸 Snapshot full-res frame from video</b></td></tr>
-                <tr><td><kbd>C</kbd></td><td>Video trim & crop panel</td></tr>
-                <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>Seek 5 seconds backward / forward</td></tr>
-                <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Volume Up / Down</td></tr>
-                <tr><td><kbd>M</kbd></td><td>Mute / Unmute audio</td></tr>
-                <tr><td><kbd>1</kbd> .. <kbd>4</kbd></td><td>Playback Speed: 0.5x, 1.0x, 1.5x, 2.0x</td></tr>
+                <tr><td><kbd>T</kbd></td><td>Toggle video trim & crop panel (<kbd>I</kbd> / <kbd>O</kbd> for In / Out points)</td></tr>
+                <tr><td><kbd>[</kbd> / <kbd>]</kbd> / <kbd>\\</kbd></td><td>Decrease / Increase / Reset playback speed</td></tr>
+                <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Pan video when zoomed in (Previous / Next file when unzoomed)</td></tr>
             </table>
 
             <h3>🌐 General, Streams & Navigation</h3>
@@ -240,8 +275,8 @@ class HelpDialog(QDialog):
                 <tr><td><kbd>Ctrl + O</kbd></td><td>Open File dialog</td></tr>
                 <tr><td><kbd>Ctrl + U</kbd></td><td><b>📺 Open Network Stream (RTSP / HLS / M3U)</b></td></tr>
                 <tr><td><kbd>Ctrl + L</kbd></td><td>Playlist sidebar toggle</td></tr>
-                <tr><td><kbd>Alt + ←</kbd> / <kbd>Alt + →</kbd></td><td>Previous / Next media file in directory</td></tr>
-                <tr><td><kbd>F11</kbd> / <kbd>Double Click</kbd></td><td><b>Smart Fullscreen Mode</b></td></tr>
+                <tr><td><kbd>←</kbd> / <kbd>→</kbd> or <kbd>Alt + ←/→</kbd></td><td>Previous / Next media file or playlist item</td></tr>
+                <tr><td><kbd>F11</kbd> / <kbd>Double Click</kbd></td><td><b>Smart Fullscreen Mode</b> (<kbd>Esc</kbd> to exit)</td></tr>
                 <tr><td><kbd>F1</kbd></td><td>Open this User Guide & Help dialog</td></tr>
             </table>
             """
@@ -251,14 +286,16 @@ class HelpDialog(QDialog):
         <h3>🖼️ Fotoğraf Görüntüleme & Düzenleme</h3>
         <table>
             <tr><th>Kısayol</th><th>Açıklama</th></tr>
-            <tr><td><kbd>Fare Tekerleği</kbd></td><td>Merkez odaklı yakınlaştırma ve uzaklaştırma (Zoom)</td></tr>
+            <tr><td><kbd>Fare Tekerleği</kbd> / <kbd>Ctrl + +/-</kbd></td><td>Yakınlaştırma ve uzaklaştırma (Zoom)</td></tr>
             <tr><td><kbd>Fare Sol Tuş</kbd></td><td>Yakınlaştırılmış görseli kaydırma (Pan)</td></tr>
-            <tr><td><kbd>F</kbd></td><td>Görseli ekrana sığdır (Fit to Window)</td></tr>
-            <tr><td><kbd>0</kbd></td><td>Orijinal piksel boyutuna getir (%100 Zoom)</td></tr>
-            <tr><td><kbd>R</kbd> / <kbd>L</kbd></td><td>Fotoğrafı 90° Sağa / Sola Döndür</td></tr>
+            <tr><td><kbd>Ctrl + F</kbd></td><td>Görseli ekrana sığdır (Fit to Window)</td></tr>
+            <tr><td><kbd>Ctrl + 0</kbd></td><td>Orijinal piksel boyutuna getir (%100 Zoom)</td></tr>
+            <tr><td><kbd>R</kbd> / <kbd>Shift + R</kbd></td><td>Fotoğrafı 90° Sağa / Sola Döndür</td></tr>
             <tr><td><kbd>C</kbd></td><td>Kırpma modunu aç / kapat (Özel en-boy oranlarıyla kırpma)</td></tr>
+            <tr><td><kbd>Ctrl + E</kbd></td><td><b>Fotoğraf Stüdyosu Düzenleyicisi</b> (Filtre, Işık, Çizim, Arka Plan)</td></tr>
             <tr><td><kbd>Ctrl + J</kbd></td><td>Renk & Netlik Ayarları Panelini Aç/Kapat (Parlaklık, Kontrast, Gamma, Netlik)</td></tr>
             <tr><td><kbd>Ctrl + Shift + U</kbd></td><td><b>Resmi HD Yap ve Büyüt (2x / 4x Smart Upscale)</b></td></tr>
+            <tr><td><kbd>,</kbd> / <kbd>.</kbd></td><td>Önceki / Sonraki kare (Animasyonlu GIF / WebP / Çok sayfalı TIFF)</td></tr>
             <tr><td><kbd>Delete</kbd></td><td>Mevcut dosyayı onay alarak Geri Dönüşüm Kutusuna gönder</td></tr>
         </table>
 
@@ -269,11 +306,9 @@ class HelpDialog(QDialog):
             <tr><td><kbd>Ctrl + R</kbd></td><td><b>🔴 Canlı Yayını Kaydet / Durdur</b> (RTSP / M3U)</td></tr>
             <tr><td><kbd>E</kbd></td><td><b>✨ Akıllı Canlı Video İyileştirme (Canlı & Net Modu)</b></td></tr>
             <tr><td><kbd>S</kbd></td><td><b>📸 Videodan Orijinal Çözünürlükte Kare Yakala (Snapshot)</b></td></tr>
-            <tr><td><kbd>C</kbd></td><td>Video Kırpma & Kesme Panelini Aç / Kapat</td></tr>
-            <tr><td><kbd>←</kbd> / <kbd>→</kbd></td><td>5 Saniye Geri / İleri Sar</td></tr>
-            <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>Ses Seviyesini Artır / Azalt</td></tr>
-            <tr><td><kbd>M</kbd></td><td>Sesi Kapat / Aç (Mute)</td></tr>
-            <tr><td><kbd>1</kbd> .. <kbd>4</kbd></td><td>Oynatma Hızı: 0.5x, 1.0x, 1.5x, 2.0x</td></tr>
+            <tr><td><kbd>T</kbd></td><td>Video Kırpma & Kesme Panelini Aç / Kapat (<kbd>I</kbd> / <kbd>O</kbd> ile Giriş / Çıkış noktası)</td></tr>
+            <tr><td><kbd>[</kbd> / <kbd>]</kbd> / <kbd>\\</kbd></td><td>Oynatma hızını azalt / artır / sıfırla (1.0x)</td></tr>
+            <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></td><td>Yakınlaştırılmış videoyu kaydır (normal görünümde Önceki / Sonraki dosya)</td></tr>
         </table>
 
         <h3>🌐 Genel, Akışlar & Gezinme</h3>
@@ -283,8 +318,8 @@ class HelpDialog(QDialog):
             <tr><td><kbd>Ctrl + O</kbd></td><td>Dosya Aç iletişim kutusu</td></tr>
             <tr><td><kbd>Ctrl + U</kbd></td><td><b>📺 Ağ Akışı Aç (RTSP / HLS / M3U)</b></td></tr>
             <tr><td><kbd>Ctrl + L</kbd></td><td>Oynatma Listesi / Galeri Kenar Çubuğu Aç/Kapat</td></tr>
-            <tr><td><kbd>Alt + ←</kbd> / <kbd>Alt + →</kbd></td><td>Klasördeki Önceki / Sonraki Medya Dosyası</td></tr>
-            <tr><td><kbd>F11</kbd> / <kbd>Çift Tık</kbd></td><td><b>Akıllı Tam Ekran Modu</b> (Sıfır dikkat dağıtıcı)</td></tr>
+            <tr><td><kbd>←</kbd> / <kbd>→</kbd> veya <kbd>Alt + ←/→</kbd></td><td>Önceki / Sonraki Medya Dosyası veya Liste Öğesi</td></tr>
+            <tr><td><kbd>F11</kbd> / <kbd>Çift Tık</kbd></td><td><b>Akıllı Tam Ekran Modu</b> (<kbd>Esc</kbd> ile çıkış)</td></tr>
             <tr><td><kbd>F1</kbd></td><td>Bu Kullanım Kılavuzu & Yardım Penceresini Aç</td></tr>
         </table>
         """
@@ -508,10 +543,19 @@ class HelpDialog(QDialog):
         """
 
     def _get_about_html(self) -> str:
-        desc_tr = "Windows 10 ve 11 için geliştirilmiş, hafif, donanım hızlandırmalı ve %100 dahili kodek içeren modern fotoğraf ve video görüntüleyici."
-        desc_en = "Modern, lightweight, hardware-accelerated photo and video viewer with 100% embedded codecs for Windows 10 & 11."
-        desc = desc_en if get_localization().current_language == "en" else desc_tr
-        ver_label = f"Version {__version__} — Portable Edition" if get_localization().current_language == "en" else f"Sürüm {__version__} — Taşınabilir (Portable) Sürüm"
+        is_en = get_localization().current_language == "en"
+        desc_tr = "Windows ve Linux için geliştirilmiş, hafif, donanım hızlandırmalı ve %100 dahili kodek içeren modern fotoğraf, video, ses ve IPTV görüntüleyici."
+        desc_en = "Modern, lightweight, hardware-accelerated photo, video, audio, and IPTV viewer with 100% embedded codecs for Windows & Linux."
+        desc = desc_en if is_en else desc_tr
+        if sys.platform.startswith("linux"):
+            edition = "Linux Edition" if is_en else "Linux Sürümü"
+        elif is_installed_onedir():
+            edition = "Desktop Edition" if is_en else "Kurulu Sürüm"
+        else:
+            edition = "Portable Edition" if is_en else "Taşınabilir (Portable) Sürüm"
+        ver_label = f"Version {__version__} — {edition}" if is_en else f"Sürüm {__version__} — {edition}"
+        dev_label = "Developer" if is_en else "Geliştirici"
+        repo_label = "Repository" if is_en else "Kaynak Kod"
 
         return f"""
         <style>
@@ -529,9 +573,9 @@ class HelpDialog(QDialog):
             {desc}
         </div>
         <p>
-            Developer: <b>Erol Dizdar</b><br>
+            {dev_label}: <b>Erol Dizdar</b><br>
             Web: <a class="link" href="https://www.eroldizdar.tr">https://www.eroldizdar.tr</a><br>
-            Repository: <a class="link" href="https://github.com/edizdar/MediaViewer">github.com/edizdar/MediaViewer</a>
+            {repo_label}: <a class="link" href="https://github.com/edizdar/MediaViewer">github.com/edizdar/MediaViewer</a>
         </p>
         <div class="footer">
             Python 3.10 &bull; PySide6 (Qt 6.8) &bull; FFmpeg 7.1 &bull; OpenCV &bull; Pillow

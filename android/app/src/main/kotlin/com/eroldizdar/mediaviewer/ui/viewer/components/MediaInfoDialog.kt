@@ -2,7 +2,6 @@ package com.eroldizdar.mediaviewer.ui.viewer.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +28,6 @@ import com.eroldizdar.mediaviewer.ui.theme.DarkBorder
 import com.eroldizdar.mediaviewer.ui.theme.DarkSurface
 import com.eroldizdar.mediaviewer.ui.theme.TextMuted
 import com.eroldizdar.mediaviewer.ui.theme.TextPrimary
-import com.eroldizdar.mediaviewer.ui.theme.TextSecondary
 
 @Composable
 fun MediaInfoDialog(

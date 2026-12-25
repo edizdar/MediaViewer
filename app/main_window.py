@@ -4,7 +4,15 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QDragEnterEvent, QDropEvent, QCursor, QImage
+from PySide6.QtGui import (
+    QKeySequence,
+    QShortcut,
+    QDragEnterEvent,
+    QDropEvent,
+    QCursor,
+    QImage,
+    QImageWriter,
+)
 from PySide6.QtWidgets import (
     QMainWindow,
     QVBoxLayout,
@@ -30,13 +38,14 @@ from app.file_manager import FileManager
 from app.image_viewer import ImageViewer
 from app.video_player import VideoPlayer
 from app.image_adjustments import AdjustmentsPanel
-from app.playlist import PlaylistPanel
+from app.playlist import PlaylistPanel, is_stream_url, parse_extinf_title
 from app.toolbar import TopToolbar, BottomToolbar
 from app.styles import DARK_THEME
 from app.updater import (
     UpdateNotificationBanner,
     UpdateCheckWorker,
     UpdateInfo,
+    detach_running_thread,
 )
 from app.localization import loc, get_localization
 
@@ -133,8 +142,21 @@ class MainWindow(QMainWindow):
         self._playlist_panel = PlaylistPanel()
         self._playlist_panel.setVisible(False)
 
-        # Track current image dimensions
+        # Track current image dimensions & UI/worker state
         self._current_image_size: Optional[tuple[int, int]] = None
+        self._current_stream_mode: str = "balanced"
+        self._pre_fs_playlist_visible: bool = False
+        self._pre_fs_adjustments_visible: bool = False
+        self._pre_fs_maximized: bool = False
+        self._update_worker: Optional[UpdateCheckWorker] = None
+        self._manual_update_worker: Optional[UpdateCheckWorker] = None
+        self._trim_worker = None
+        self._transcode_worker = None
+        self._enhance_worker = None
+
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._hide_toast)
 
         # ── Layout ──
         central = QWidget(self)
@@ -215,6 +237,8 @@ class MainWindow(QMainWindow):
         # Display & Editing mode (Simple vs Advanced)
         self._settings = QSettings("MediaViewer", "MediaViewer")
         saved_mode = self._settings.value("app_mode", "advanced")
+        if saved_mode not in ("simple", "advanced"):
+            saved_mode = "advanced"
         self.set_mode(saved_mode)
         self._retranslate_ui()
 
@@ -226,6 +250,8 @@ class MainWindow(QMainWindow):
 
     def _start_background_update_check(self) -> None:
         """Silently query GitHub in background to check if an update is available."""
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
         self._update_worker = UpdateCheckWorker(self)
         self._update_worker.finished_check.connect(self._on_background_update_check_finished)
         self._update_worker.start()
@@ -233,6 +259,12 @@ class MainWindow(QMainWindow):
     def _on_background_update_check_finished(
         self, success: bool, info: Optional[UpdateInfo], msg: str
     ) -> None:
+        worker = self._update_worker
+        self._update_worker = None
+        if worker is not None:
+            if worker.isRunning():
+                worker.wait(500)
+            detach_running_thread(worker)
         if success and info and info.is_newer:
             self._update_banner.show_update(info)
 
@@ -295,6 +327,7 @@ class MainWindow(QMainWindow):
         self._video_player.double_clicked.connect(self._toggle_fullscreen)
         self._video_player.playback_error.connect(self._on_playback_error)
         self._video_player.trim_save_requested.connect(self._execute_video_trim)
+        self._video_player.transcode_requested.connect(self._convert_video_to_compatible)
         self._video_player.enhance_save_requested.connect(self._execute_video_enhance)
 
         # Adjustments panel
@@ -311,19 +344,26 @@ class MainWindow(QMainWindow):
             self._add_current_to_playlist
         )
 
+    def _if_image(self, fn):
+        """Return a slot wrapper that executes fn only when viewing an image."""
+        def _wrapped() -> None:
+            if self._stack.currentIndex() == 1:
+                fn()
+        return _wrapped
+
     def _setup_shortcuts(self) -> None:
         """Register keyboard shortcuts."""
         shortcuts = {
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+U": self.open_network_stream_dialog,
             "Ctrl+S": self._on_save_shortcut,
-            "Ctrl++": self._image_viewer.zoom_in,
-            "Ctrl+=": self._image_viewer.zoom_in,
-            "Ctrl+-": self._image_viewer.zoom_out,
-            "Ctrl+0": self._image_viewer.original_size,
-            "Ctrl+F": self._image_viewer.fit_to_window,
-            "R": self._image_viewer.rotate_cw,
-            "Shift+R": self._image_viewer.rotate_ccw,
+            "Ctrl++": self._if_image(self._image_viewer.zoom_in),
+            "Ctrl+=": self._if_image(self._image_viewer.zoom_in),
+            "Ctrl+-": self._if_image(self._image_viewer.zoom_out),
+            "Ctrl+0": self._if_image(self._image_viewer.original_size),
+            "Ctrl+F": self._if_image(self._image_viewer.fit_to_window),
+            "R": self._if_image(self._image_viewer.rotate_cw),
+            "Shift+R": self._if_image(self._image_viewer.rotate_ccw),
             "C": self._toggle_image_crop,
             "T": self._toggle_video_trim,
             "E": self._on_enhance_shortcut,
@@ -358,61 +398,67 @@ class MainWindow(QMainWindow):
                 return super().eventFilter(watched, event)
 
             key = event.key()
+            mods = event.modifiers()
+            no_mod = mods == Qt.KeyboardModifier.NoModifier
+            in_image = self._stack.currentIndex() == 1
             in_video = self._stack.currentIndex() == 2
             video_zoomed = in_video and self._video_player.is_zoomed
 
-            if key == Qt.Key.Key_Left:
-                if video_zoomed:
+            if key == Qt.Key.Key_Left and mods in (
+                Qt.KeyboardModifier.NoModifier,
+                Qt.KeyboardModifier.AltModifier,
+            ):
+                if video_zoomed and no_mod:
                     self._video_player.pan_left()
                 else:
                     self._on_nav_prev()
                 return True
 
-            elif key == Qt.Key.Key_Right:
-                if video_zoomed:
+            elif key == Qt.Key.Key_Right and mods in (
+                Qt.KeyboardModifier.NoModifier,
+                Qt.KeyboardModifier.AltModifier,
+            ):
+                if video_zoomed and no_mod:
                     self._video_player.pan_right()
                 else:
                     self._on_nav_next()
                 return True
 
-            elif key == Qt.Key.Key_Up:
+            elif key == Qt.Key.Key_Up and no_mod:
                 if video_zoomed:
                     self._video_player.pan_up()
                     return True
 
-            elif key == Qt.Key.Key_Down:
+            elif key == Qt.Key.Key_Down and no_mod:
                 if video_zoomed:
                     self._video_player.pan_down()
                     return True
 
-            elif key == Qt.Key.Key_Space:
+            elif key == Qt.Key.Key_Space and no_mod:
                 if in_video:
                     self._video_player.play_pause()
-                elif (
-                    self._stack.currentIndex() == 1
-                    and self._image_viewer.is_animated
-                ):
+                elif in_image and self._image_viewer.is_animated:
                     self._image_viewer.toggle_animation()
                 else:
                     self._on_nav_next()
                 return True
 
-            elif key == Qt.Key.Key_Comma:
-                if self._stack.currentIndex() == 1 and (
+            elif key == Qt.Key.Key_Comma and no_mod:
+                if in_image and (
                     self._image_viewer.is_animated or self._image_viewer.is_multipage
                 ):
                     self._image_viewer.step_frame(-1)
                     return True
 
-            elif key == Qt.Key.Key_Period:
-                if self._stack.currentIndex() == 1 and (
+            elif key == Qt.Key.Key_Period and no_mod:
+                if in_image and (
                     self._image_viewer.is_animated or self._image_viewer.is_multipage
                 ):
                     self._image_viewer.step_frame(1)
                     return True
 
-            elif key == Qt.Key.Key_Escape:
-                if self._image_viewer.is_cropping:
+            elif key == Qt.Key.Key_Escape and no_mod:
+                if in_image and self._image_viewer.is_cropping:
                     self._image_viewer.cancel_crop()
                     return True
                 if in_video and self._video_player.is_trimming:
@@ -422,25 +468,17 @@ class MainWindow(QMainWindow):
                     self._exit_fullscreen()
                     return True
 
-            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                if self._image_viewer.is_cropping:
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and no_mod:
+                if in_image and self._image_viewer.is_cropping:
                     self._image_viewer.apply_crop()
                     return True
 
-            elif key == Qt.Key.Key_F11:
+            elif key == Qt.Key.Key_F11 and no_mod:
                 self._toggle_fullscreen()
                 return True
 
-            elif key == Qt.Key.Key_F1:
-                self._show_help_dialog()
-                return True
-
-            elif key == Qt.Key.Key_S and in_video:
-                self._on_snapshot_shortcut()
-                return True
-
             if in_video:
-                if self._video_player.is_trimming:
+                if self._video_player.is_trimming and no_mod:
                     if key == Qt.Key.Key_I:
                         self._video_player.set_trim_in_point()
                         return True
@@ -449,13 +487,15 @@ class MainWindow(QMainWindow):
                         return True
 
                 text = event.text()
-                if text == "[" or key == Qt.Key.Key_BracketLeft or text == "<":
+                if text in ("[", "<") or (key == Qt.Key.Key_BracketLeft and no_mod):
                     self._video_player.decrease_speed()
                     return True
-                elif text == "]" or key == Qt.Key.Key_BracketRight or text == ">":
+                elif text in ("]", ">") or (key == Qt.Key.Key_BracketRight and no_mod):
                     self._video_player.increase_speed()
                     return True
-                elif text == "\\" or key in (Qt.Key.Key_Backslash, Qt.Key.Key_Backspace):
+                elif text == "\\" or (
+                    key in (Qt.Key.Key_Backslash, Qt.Key.Key_Backspace) and no_mod
+                ):
                     self._video_player.reset_speed()
                     return True
 
@@ -520,7 +560,7 @@ class MainWindow(QMainWindow):
 
         # Check if multiple files exist for navigation
         has_multiple = (
-            (self._playlist_panel.is_active and self._playlist_panel.manager.count > 1)
+            (self._is_playlist_active() and self._playlist_panel.manager.count > 1)
             or self._file_manager.file_count > 1
         )
 
@@ -555,16 +595,24 @@ class MainWindow(QMainWindow):
 
     # ── Navigation Dispatchers ──────────────────────────────────────────
 
+    def _is_playlist_active(self) -> bool:
+        """True when the playlist has items and is active (preserving state across fullscreen)."""
+        if self._playlist_panel.manager.is_empty:
+            return False
+        if not self._playlist_panel.isHidden():
+            return True
+        return self.isFullScreen() and self._pre_fs_playlist_visible
+
     def _on_nav_next(self) -> None:
         """Go to the next file (playlist takes priority if active)."""
-        if self._playlist_panel.is_active:
+        if self._is_playlist_active():
             self._playlist_next()
         else:
             self._next_file()
 
     def _on_nav_prev(self) -> None:
         """Go to the previous file (playlist takes priority if active)."""
-        if self._playlist_panel.is_active:
+        if self._is_playlist_active():
             self._playlist_previous()
         else:
             self._previous_file()
@@ -596,79 +644,119 @@ class MainWindow(QMainWindow):
 
         self._image_viewer.clear()
         self._video_player.cleanup()
+        self._file_manager.clear()
+        self._current_image_size = None
+        self._current_stream_mode = (
+            "low_latency" if buffer_mode == "low_latency" else "balanced"
+        )
 
         self._stack.setCurrentIndex(2)
         self._bottom_toolbar.show_video_controls()
+        self._bottom_toolbar.set_file_info("")
         self._adjustments_panel.set_save_visible(False)
-        display_name = name or url.split("/")[-1].split("?")[0] or "Canlı Ağ Akışı"
+
+        display_name = (
+            name
+            or url.split("?")[0].rstrip("/").split("/")[-1]
+            or loc("stream_default_name")
+        )
         self._video_player.set_stream_name(display_name)
         self._video_player.load_video(url)
-        self._video_player.play()
 
-        mode_str = "⚡ Düşük Gecikme" if buffer_mode == "low_latency" else "⚖️ Dengeli"
-        self._top_toolbar.set_file_info(f"📺 [{mode_str}] {display_name}", 0, 1)
-        self.setWindowTitle(f"MediaViewer - {display_name}")
+        if self._adjustments_panel.has_adjustments():
+            self._adjustments_panel.reset()
+        else:
+            self._video_player.apply_adjustments(0, 0, 1.0)
+
+        self._update_toolbar_info()
+        self.setWindowTitle(f"{display_name} — {APP_TITLE}")
 
     def save_current_stream_to_bookmarks(self) -> None:
         """Save the currently playing stream to saved streams list."""
         url = getattr(self._video_player, "_stream_raw_url", "")
         if not url:
-            QMessageBox.information(self, "Bilgi", "Şu anda oynatılan bir canlı ağ akışı yok.")
+            QMessageBox.information(self, loc("info_title"), loc("stream_no_active"))
             return
 
         from PySide6.QtWidgets import QInputDialog
-        cur_name = getattr(self._video_player, "_stream_display_name", "") or url.split("/")[-1].split("?")[0]
+        from app.network_stream_dialog import save_stream_bookmark
+
+        cur_name = (
+            getattr(self._video_player, "_stream_display_name", "")
+            or url.split("?")[0].rstrip("/").split("/")[-1]
+            or loc("stream_default_name")
+        )
         name, ok = QInputDialog.getText(
             self,
-            "Akışı Kayıtlılara Ekle",
-            "Kanal / Akış Adı:",
+            loc("stream_bookmark_title"),
+            loc("stream_bookmark_prompt"),
             QLineEdit.EchoMode.Normal,
-            cur_name
+            cur_name,
         )
         if ok and name.strip():
-            from app.network_stream_dialog import NetworkStreamDialog
-            dlg = NetworkStreamDialog(self)
-            dlg._saved_streams = [s for s in dlg._saved_streams if s.get("url") != url]
-            dlg._saved_streams.insert(0, {
-                "name": name.strip(),
-                "url": url,
-                "buffer_mode": "low_latency" if url.lower().startswith("rtsp://") else "balanced"
-            })
-            dlg._save_streams_to_disk()
-            QMessageBox.information(self, "Başarılı", f"'{name.strip()}' kayıtlı akışlar listesine eklendi.")
+            buf_mode = (
+                "low_latency"
+                if url.lower().startswith(("rtsp://", "rtsps://"))
+                else "balanced"
+            )
+            save_stream_bookmark(url, name.strip(), buf_mode)
+            QMessageBox.information(
+                self, loc("saved_title"), loc("stream_saved_msg").format(name.strip())
+            )
 
     def _load_m3u_playlist(self, path: Path) -> None:
         """Parse an M3U or M3U8 playlist file, populate playlist panel, and play first item."""
         try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            with open(path, "r", encoding="utf-8-sig", errors="ignore") as f:
                 content = f.read()
         except Exception as e:
-            QMessageBox.warning(self, "Hata", f"M3U dosyası okunamadı:\n{e}")
+            QMessageBox.warning(self, loc("error_title"), loc("m3u_read_failed").format(e))
             return
 
         lines = content.splitlines()
+        # Local HLS media/variant manifests should be played directly by VideoPlayer, not split into segments
+        if any(
+            raw.strip().startswith(("#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-STREAM-INF"))
+            for raw in lines
+        ):
+            self._video_player.cleanup()
+            self._file_manager.clear()
+            self._show_video(path)
+            self._top_toolbar.set_file_info(path.name, 0, 1)
+            return
+
         entries: list[tuple[str, str]] = []  # list of (title, target)
         pending_title = ""
+        resolved_self = path.resolve()
 
         for raw_line in lines:
             line = raw_line.strip()
             if not line:
                 continue
             if line.startswith("#EXTINF:"):
-                # Parse title after comma: #EXTINF:-1 tvg-name="TRT",TRT 1
-                comma_idx = line.rfind(",")
-                if comma_idx != -1 and comma_idx < len(line) - 1:
-                    pending_title = line[comma_idx + 1:].strip()
-                else:
-                    pending_title = f"Kanal {len(entries) + 1}"
+                pending_title = parse_extinf_title(line, fallback=f"#{len(entries) + 1}")
             elif not line.startswith("#"):
-                # Stream URL or local path
-                item_title = pending_title if pending_title else (Path(line).stem if "://" not in line else line.split("/")[-1].split("?")[0])
+                if is_stream_url(line):
+                    target = line
+                    fallback_title = line.split("?")[0].rstrip("/").split("/")[-1] or loc("stream_default_name")
+                else:
+                    local_p = Path(line)
+                    if not local_p.is_absolute():
+                        local_p = (path.parent / local_p).resolve()
+                    else:
+                        local_p = local_p.resolve()
+                    # Guard against self-referential M3U loops
+                    if local_p == resolved_self:
+                        pending_title = ""
+                        continue
+                    target = str(local_p)
+                    fallback_title = local_p.stem
+                item_title = pending_title or fallback_title
                 pending_title = ""
-                entries.append((item_title, line))
+                entries.append((item_title, target))
 
         if not entries:
-            QMessageBox.information(self, "Bilgi", "M3U oynatma listesinde geçerli akış/dosya bulunamadı.")
+            QMessageBox.information(self, loc("info_title"), loc("m3u_no_entries"))
             return
 
         # Show playlist panel and populate items
@@ -677,23 +765,25 @@ class MainWindow(QMainWindow):
 
         # Open and play first item
         first_title, first_target = entries[0]
-        if first_target.startswith(("http://", "https://", "rtsp://", "rtmp://")):
-            self.open_stream(first_target, name=first_title)
+        if is_stream_url(first_target):
+            buf_mode = "low_latency" if first_target.lower().startswith(("rtsp://", "rtsps://")) else "balanced"
+            self.open_stream(first_target, name=first_title, buffer_mode=buf_mode)
         else:
-            resolved_p = (path.parent / first_target).resolve() if not Path(first_target).is_absolute() else Path(first_target)
-            if resolved_p.exists():
+            resolved_p = Path(first_target)
+            if resolved_p.is_file():
                 self.open_file(resolved_p)
             else:
-                self.open_stream(first_target, name=first_title)
+                QMessageBox.warning(self, loc("error_title"), loc("file_not_found").format(resolved_p))
 
     def open_file(self, path: str | Path) -> None:
         """Open and display the given file or URL."""
         path_str = str(path).strip()
-        if path_str.startswith(("http://", "https://", "rtsp://", "rtmp://")):
+        if is_stream_url(path_str):
             title = ""
-            if hasattr(self, "_playlist_panel") and self._playlist_panel.is_active:
-                title = self._playlist_panel.manager._titles.get(path_str, "")
-            self.open_stream(path_str, name=title)
+            if hasattr(self, "_playlist_panel") and self._is_playlist_active():
+                title = self._playlist_panel.manager.get_title(path_str)
+            buf_mode = "low_latency" if path_str.lower().startswith(("rtsp://", "rtsps://")) else "balanced"
+            self.open_stream(path_str, name=title, buffer_mode=buf_mode)
             return
 
         path = Path(path).resolve()
@@ -702,27 +792,30 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, loc("error_title"), loc("file_not_found").format(path))
             return
 
-        if path.suffix.lower() in (".m3u", ".m3u8"):
+        if self._file_manager.is_playlist(path):
             self._load_m3u_playlist(path)
             return
 
-        # Stop any current video playback
-        self._video_player.cleanup()
-
-        # Load file manager with directory contents
-        self._file_manager.load_from_file(path)
-
-        if self._file_manager.is_image(path):
-            self._show_image(path)
-        elif self._file_manager.is_playable_media(path):
-            self._show_video(path)
-        else:
+        is_img = self._file_manager.is_image(path)
+        is_media = self._file_manager.is_playable_media(path)
+        if not is_img and not is_media:
             QMessageBox.warning(
                 self,
                 loc("unsupported_format_title"),
                 loc("unsupported_format_msg").format(path.suffix),
             )
             return
+
+        # Stop any current video playback only after validating the target format
+        self._video_player.cleanup()
+
+        # Load file manager with directory contents
+        self._file_manager.load_from_file(path)
+
+        if is_img:
+            self._show_image(path)
+        else:
+            self._show_video(path)
 
         self._update_toolbar_info()
 
@@ -745,6 +838,7 @@ class MainWindow(QMainWindow):
             self._adjustments_panel.reset()
 
     def _show_video(self, path: Path) -> None:
+        self._image_viewer.clear()
         self._video_player.load_video(path)
         self._stack.setCurrentIndex(2)
         self._bottom_toolbar.show_video_controls()
@@ -769,12 +863,14 @@ class MainWindow(QMainWindow):
     def _on_image_loaded(self, width: int, height: int) -> None:
         self._current_image_size = (width, height)
         size_str = self._file_manager.get_file_size_str()
-        self._bottom_toolbar.set_file_info(f"{width}×{height}  •  {size_str}")
+        info = f"{width}×{height}  •  {size_str}" if size_str else f"{width}×{height}"
+        self._bottom_toolbar.set_file_info(info)
 
     def _update_toolbar_info(self) -> None:
         current = self._file_manager.current_file
+        stream_url = getattr(self._video_player, "_stream_raw_url", "")
         if current:
-            if self._playlist_panel.is_active:
+            if self._is_playlist_active():
                 mgr = self._playlist_panel.manager
                 self._top_toolbar.set_file_info(
                     f"📋 {current.name}",
@@ -786,6 +882,28 @@ class MainWindow(QMainWindow):
                     current.name,
                     self._file_manager.current_index,
                     self._file_manager.file_count,
+                )
+        elif stream_url and self._stack.currentIndex() == 2:
+            display_name = (
+                getattr(self._video_player, "_stream_display_name", "")
+                or stream_url.split("?")[0].rstrip("/").split("/")[-1]
+                or loc("stream_default_name")
+            )
+            mode_str = (
+                loc("stream_mode_low_badge")
+                if self._current_stream_mode == "low_latency"
+                else loc("stream_mode_balanced_badge")
+            )
+            if self._is_playlist_active():
+                mgr = self._playlist_panel.manager
+                self._top_toolbar.set_file_info(
+                    f"📺 [{mode_str}] {display_name}",
+                    mgr.current_index,
+                    mgr.count,
+                )
+            else:
+                self._top_toolbar.set_file_info(
+                    f"📺 [{mode_str}] {display_name}", 0, 1
                 )
         else:
             self._top_toolbar.clear()
@@ -814,33 +932,55 @@ class MainWindow(QMainWindow):
 
     # ── Playlist Navigation ─────────────────────────────────────────────
 
+    def _open_playlist_target(self, target_str: str) -> None:
+        """Open a playlist item (stream URL or local file) with its playlist title."""
+        if is_stream_url(target_str):
+            title = self._playlist_panel.manager.get_title(target_str)
+            buf_mode = (
+                "low_latency"
+                if target_str.lower().startswith(("rtsp://", "rtsps://"))
+                else "balanced"
+            )
+            self.open_stream(target_str, name=title, buffer_mode=buf_mode)
+        else:
+            self._open_playlist_file(Path(target_str))
+
     def _playlist_next(self) -> None:
         path_str = self._playlist_panel.next_file()
         if path_str:
-            if path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
-                self.open_stream(path_str)
-            else:
-                self._open_playlist_file(Path(path_str))
+            self._open_playlist_target(path_str)
 
     def _playlist_previous(self) -> None:
         path_str = self._playlist_panel.previous_file()
         if path_str:
-            if path_str.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
-                self.open_stream(path_str)
-            else:
-                self._open_playlist_file(Path(path_str))
+            self._open_playlist_target(path_str)
 
     def _open_playlist_file(self, path: Path) -> None:
-        """Open a file from the playlist without modifying file_manager navigation."""
+        """Open a file from the playlist."""
         if not path.is_file():
+            QMessageBox.warning(self, loc("error_title"), loc("file_not_found").format(path))
+            return
+
+        if self._file_manager.is_playlist(path):
+            self._load_m3u_playlist(path)
+            return
+
+        is_img = self._file_manager.is_image(path)
+        is_media = self._file_manager.is_playable_media(path)
+        if not is_img and not is_media:
+            QMessageBox.warning(
+                self,
+                loc("unsupported_format_title"),
+                loc("unsupported_format_msg").format(path.suffix),
+            )
             return
 
         self._video_player.cleanup()
         self._file_manager.load_from_file(path)
 
-        if self._file_manager.is_image(path):
+        if is_img:
             self._show_image(path)
-        elif self._file_manager.is_playable_media(path):
+        else:
             self._show_video(path)
 
         self._update_toolbar_info()
@@ -849,6 +989,13 @@ class MainWindow(QMainWindow):
         current = self._file_manager.current_file
         if current:
             self._playlist_panel.add_current_file(current)
+            self._update_toolbar_info()
+            return
+        stream_url = getattr(self._video_player, "_stream_raw_url", "")
+        if stream_url and self._stack.currentIndex() == 2:
+            title = getattr(self._video_player, "_stream_display_name", "")
+            self._playlist_panel.add_current_stream(stream_url, title=title)
+            self._update_toolbar_info()
 
     # ── Fullscreen ──────────────────────────────────────────────────────
 
@@ -859,6 +1006,9 @@ class MainWindow(QMainWindow):
             self._enter_fullscreen()
 
     def _enter_fullscreen(self) -> None:
+        self._pre_fs_playlist_visible = not self._playlist_panel.isHidden()
+        self._pre_fs_adjustments_visible = not self._adjustments_panel.isHidden()
+        self._pre_fs_maximized = self.isMaximized()
         self._top_toolbar.setVisible(False)
         self._bottom_toolbar.setVisible(False)
         self._adjustments_panel.setVisible(False)
@@ -880,19 +1030,25 @@ class MainWindow(QMainWindow):
         self._fs_next_btn.hide()
         self._top_toolbar.setVisible(True)
         self._bottom_toolbar.setVisible(True)
-        self.showNormal()
+        self._playlist_panel.setVisible(self._pre_fs_playlist_visible)
+        if getattr(self, "_current_mode", "advanced") == "advanced":
+            self._adjustments_panel.setVisible(self._pre_fs_adjustments_visible)
+        if self._pre_fs_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._update_toolbar_info()
 
     # ── Panel Toggles ───────────────────────────────────────────────────
 
     def _toggle_adjustments(self) -> None:
-        visible = not self._adjustments_panel.isVisible()
+        visible = self._adjustments_panel.isHidden()
         self._adjustments_panel.setVisible(visible)
 
     def _toggle_playlist(self) -> None:
-        visible = not self._playlist_panel.isVisible()
+        visible = self._playlist_panel.isHidden()
         self._playlist_panel.setVisible(visible)
-        if visible:
-            self._update_toolbar_info()
+        self._update_toolbar_info()
 
     def _on_adjustments_changed(
         self, brightness: int, contrast: int, gamma: float, sharpness: int = 0
@@ -911,8 +1067,6 @@ class MainWindow(QMainWindow):
     def _toggle_language(self) -> None:
         """Toggle active language between Auto -> EN -> TR -> Auto and refresh UI."""
         get_localization().toggle_language()
-        self._top_toolbar.retranslate_ui()
-        self._bottom_toolbar.retranslate_ui()
         self._retranslate_ui()
         self._show_toast(get_localization().get_toast_message())
 
@@ -920,30 +1074,34 @@ class MainWindow(QMainWindow):
         """Set language specifically ('auto', 'tr', or 'en')."""
         loc_mgr = get_localization()
         loc_mgr.set_mode(lang_code)
-        self._top_toolbar.retranslate_ui()
-        self._bottom_toolbar.retranslate_ui()
         self._retranslate_ui()
         self._show_toast(loc_mgr.get_toast_message())
 
     def _manual_check_for_updates(self) -> None:
         """Trigger an on-demand update check and notify the user."""
         from app import __version__
-        cur_lang = get_localization().current_language
-        self._show_toast("Güncellemeler denetleniyor..." if cur_lang == "tr" else "Checking for updates...")
-        self._manual_update_worker = UpdateCheckWorker(self)
+
+        if self._manual_update_worker is not None and self._manual_update_worker.isRunning():
+            return
+        self._show_toast(loc("checking_updates"))
+        worker = UpdateCheckWorker(self)
+        self._manual_update_worker = worker
 
         def on_finished(success: bool, info: Optional[UpdateInfo], msg: str) -> None:
+            if self._manual_update_worker is worker:
+                self._manual_update_worker = None
+            if worker.isRunning():
+                worker.wait(500)
+            detach_running_thread(worker)
             if success and info is not None and info.is_newer:
                 self._show_update_dialog(info)
+            elif success:
+                self._show_toast(loc("update_already_latest").format(__version__))
             else:
-                if success:
-                    txt = f"En son sürümü kullanıyorsunuz (v{__version__})" if cur_lang == "tr" else f"You are using the latest version (v{__version__})"
-                else:
-                    txt = "Güncelleme sunucusuna bağlanılamadı" if cur_lang == "tr" else "Could not reach update server"
-                self._show_toast(txt)
+                self._show_toast(loc("update_failed").splitlines()[0])
 
-        self._manual_update_worker.finished_check.connect(on_finished)
-        self._manual_update_worker.start()
+        worker.finished_check.connect(on_finished)
+        worker.start()
 
     def _show_about_dialog(self) -> None:
         """Show About & Developer Information dialog."""
@@ -970,22 +1128,40 @@ class MainWindow(QMainWindow):
 
     def _retranslate_ui(self) -> None:
         """Update window title and child texts on language change."""
+        self._top_toolbar.retranslate_ui()
+        self._bottom_toolbar.retranslate_ui()
         self._fs_exit_btn.setText(loc("fs_exit_btn"))
         self._fs_exit_btn.setToolTip(loc("fs_exit_tip"))
         self._fs_prev_btn.setToolTip(loc("prev_tip"))
         self._fs_next_btn.setToolTip(loc("next_tip"))
         if hasattr(self, "_welcome"):
             self._welcome.retranslate_ui()
+        if hasattr(self, "_playlist_panel") and hasattr(self._playlist_panel, "retranslate_ui"):
+            self._playlist_panel.retranslate_ui()
+        if hasattr(self, "_update_banner") and hasattr(self._update_banner, "retranslate_ui"):
+            self._update_banner.retranslate_ui()
         if hasattr(self, "_adjustments_panel") and hasattr(self._adjustments_panel, "retranslate_ui"):
             self._adjustments_panel.retranslate_ui()
         if hasattr(self, "_image_viewer") and hasattr(self._image_viewer, "retranslate_ui"):
             self._image_viewer.retranslate_ui()
         if hasattr(self, "_video_player") and hasattr(self._video_player, "retranslate_ui"):
             self._video_player.retranslate_ui()
-        if self._file_manager.current_file is None:
-            self.setWindowTitle(APP_TITLE)
-        else:
+        stream_url = getattr(self._video_player, "_stream_raw_url", "")
+        if self._file_manager.current_file is not None:
             self.setWindowTitle(f"{self._file_manager.current_file.name} — {APP_TITLE}")
+        elif stream_url and self._stack.currentIndex() == 2:
+            stream_name = (
+                getattr(self._video_player, "_stream_display_name", "")
+                or loc("stream_default_name")
+            )
+            self.setWindowTitle(f"{stream_name} — {APP_TITLE}")
+        else:
+            self.setWindowTitle(APP_TITLE)
+        self._update_toolbar_info()
+
+    def _hide_toast(self) -> None:
+        if hasattr(self, "_toast_widget"):
+            self._toast_widget.hide()
 
     def _show_toast(self, message: str, duration_ms: int = 1800) -> None:
         """Display a subtle floating overlay toast notification."""
@@ -1012,21 +1188,20 @@ class MainWindow(QMainWindow):
         self._toast_widget.move(x, y)
         self._toast_widget.show()
         self._toast_widget.raise_()
-        QTimer.singleShot(duration_ms, self._toast_widget.hide)
+        self._toast_timer.start(duration_ms)
 
     def _show_upscale_dialog(self) -> None:
         """Open the Smart HD Upscaling Dialog for the current image."""
         if self._stack.currentIndex() != 1:
             QMessageBox.information(
                 self,
-                "HD Büyütme",
-                "HD Akıllı Büyütme özelliği yalnızca fotoğraflarda kullanılabilir.\n"
-                "Lütfen bir fotoğraf açın.",
+                loc("upscale_photo_only_title"),
+                loc("upscale_photo_only_msg"),
             )
             return
 
         img = self._image_viewer.get_current_image()
-        if img is None:
+        if img is None or img.isNull():
             return
 
         from app.upscale_dialog import UpscaleDialog
@@ -1039,6 +1214,30 @@ class MainWindow(QMainWindow):
         if self._stack.currentIndex() == 2:
             self._video_player.capture_frame_and_save()
 
+    @staticmethod
+    def _writable_image_suffix(orig_suffix: str) -> str:
+        """Return orig_suffix if writable, otherwise fall back to lossless .png."""
+        fmt = orig_suffix.lower().lstrip(".")
+        qt_writable = {bytes(f).decode("ascii", errors="ignore").lower() for f in QImageWriter.supportedImageFormats()}
+        safe_writable = qt_writable | {"png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"}
+        # Never default to read-only or animated container formats when saving a single frame
+        if fmt in safe_writable and fmt not in {"gif", "svg", "svgz", "ico"}:
+            return f".{fmt}"
+        return ".png"
+
+    @staticmethod
+    def _save_qimage_to_disk(image: QImage, save_path: str) -> bool:
+        """Save QImage using app.image_loader.save_qimage when available, else QImage.save()."""
+        from app import image_loader
+
+        save_fn = getattr(image_loader, "save_qimage", None)
+        if callable(save_fn):
+            try:
+                return bool(save_fn(image, save_path))
+            except Exception:
+                pass
+        return image.save(save_path)
+
     def _save_adjusted_image(self) -> None:
         """Save the color-adjusted photo to disk."""
         if self._stack.currentIndex() != 1:
@@ -1049,41 +1248,49 @@ class MainWindow(QMainWindow):
             return
 
         img = self._image_viewer.get_current_image()
-        if img is None:
+        if img is None or img.isNull():
             return
 
-        default_name = f"{current.stem}_adjusted{current.suffix}"
+        suffix = self._writable_image_suffix(current.suffix)
+        default_name = f"{current.stem}_adjusted{suffix}"
         default_path = str(current.parent / default_name)
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Ayarlanmış Fotoğrafı Kaydet",
+            loc("save_adjusted_title"),
             default_path,
-            f"Fotoğraf (*{current.suffix});;Tüm Dosyalar (*)",
+            f"PNG (*.png);;JPEG (*.jpg *.jpeg);;WebP (*.webp);;BMP (*.bmp);;{loc('filter_all_files')} (*)",
         )
         if save_path:
-            success = img.save(save_path)
+            out_path = Path(save_path)
+            if not out_path.suffix:
+                out_path = out_path.with_suffix(suffix)
+            success = self._save_qimage_to_disk(img, str(out_path))
             if success:
                 QMessageBox.information(
                     self,
-                    "Kaydedildi",
-                    f"Fotoğraf başarıyla kaydedildi:\n{Path(save_path).name}",
+                    loc("saved_title"),
+                    loc("photo_saved_msg").format(out_path.name),
                 )
                 # Rescan directory to pick up the new file
-                self._file_manager.load_from_file(Path(save_path))
+                self._file_manager.load_from_file(out_path)
+                self.setWindowTitle(f"{out_path.name} — {APP_TITLE}")
                 self._update_toolbar_info()
             else:
                 QMessageBox.warning(
                     self,
-                    "Hata",
-                    "Fotoğraf kaydedilemedi!",
+                    loc("error_title"),
+                    loc("photo_save_failed"),
                 )
 
     def _open_photo_editor(self) -> None:
         """Open the comprehensive Photo Studio Editor for the current image."""
         if self._stack.currentIndex() != 1:
             return
-        cur_img = getattr(self._image_viewer, "_original_image", None)
+        if hasattr(self._image_viewer, "get_original_image"):
+            cur_img = self._image_viewer.get_original_image()
+        else:
+            cur_img = getattr(self._image_viewer, "_original_image", None)
         if cur_img is None or cur_img.isNull():
             return
         from app.photo_editor_dialog import PhotoEditorDialog
@@ -1109,46 +1316,73 @@ class MainWindow(QMainWindow):
 
     def _on_save_shortcut(self) -> None:
         """Save shortcut (Ctrl+S) dispatcher."""
-        if self._image_viewer.is_cropping:
+        if self._stack.currentIndex() == 1 and self._image_viewer.is_cropping:
             self._image_viewer.save_crop()
         else:
             self._save_adjusted_image()
 
     def _save_cropped_image(self, cropped_image: QImage) -> None:
         """Save the cropped image to disk."""
+        if cropped_image.isNull():
+            return
         current = self._file_manager.current_file
         if current is None:
-            default_name = "kırpılan_resim.jpg"
-            default_path = str(Path.home() / default_name)
-            suffix = ".jpg"
+            suffix = ".png"
+            default_path = str(Path.home() / "cropped_image.png")
         else:
-            default_name = f"{current.stem}_crop{current.suffix}"
+            suffix = self._writable_image_suffix(current.suffix)
+            default_name = f"{current.stem}_crop{suffix}"
             default_path = str(current.parent / default_name)
-            suffix = current.suffix
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Kırpılan Fotoğrafı Kaydet",
+            loc("save_cropped_title"),
             default_path,
-            f"Fotoğraf (*{suffix});;Tüm Dosyalar (*)",
+            f"PNG (*.png);;JPEG (*.jpg *.jpeg);;WebP (*.webp);;BMP (*.bmp);;{loc('filter_all_files')} (*)",
         )
         if save_path:
-            success = cropped_image.save(save_path)
+            out_path = Path(save_path)
+            if not out_path.suffix:
+                out_path = out_path.with_suffix(suffix)
+            success = self._save_qimage_to_disk(cropped_image, str(out_path))
             if success:
                 self._image_viewer.cancel_crop()
                 QMessageBox.information(
                     self,
-                    "Kaydedildi",
-                    f"Fotoğraf başarıyla kırpıldı ve kaydedildi:\n{Path(save_path).name}",
+                    loc("saved_title"),
+                    loc("crop_saved_msg").format(out_path.name),
                 )
-                self._file_manager.load_from_file(Path(save_path))
-                self.open_file(save_path)
+                self.open_file(out_path)
             else:
                 QMessageBox.warning(
                     self,
-                    "Hata",
-                    "Fotoğraf kaydedilemedi!",
+                    loc("error_title"),
+                    loc("photo_save_failed"),
                 )
+
+    def _has_running_video_worker(self) -> bool:
+        for attr in ("_trim_worker", "_transcode_worker", "_enhance_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    if w.isRunning():
+                        return True
+                except RuntimeError:
+                    setattr(self, attr, None)
+        return False
+
+    def _create_modal_progress(self, title: str, message: str) -> QProgressDialog:
+        progress = QProgressDialog(message, None, 0, 0, self)
+        progress.setWindowTitle(title)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setCancelButton(None)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.show()
+        return progress
 
     def _execute_video_trim(
         self,
@@ -1158,64 +1392,55 @@ class MainWindow(QMainWindow):
         crop_box: Optional[tuple[int, int, int, int]] = None,
     ) -> None:
         """Execute video trimming and/or spatial cropping via FFmpeg in a background thread."""
+        if self._has_running_video_worker():
+            QMessageBox.information(self, loc("info_title"), loc("video_busy_msg"))
+            return
+
         from app.video_trim import get_ffmpeg_executable, VideoTrimWorker
         ffmpeg_exe = get_ffmpeg_executable()
         if not ffmpeg_exe:
-            QMessageBox.warning(
-                self,
-                "FFmpeg Bulunamadı",
-                "Video kesme işlemi için FFmpeg bileşeni bulunamadı.\n"
-                "Lütfen FFmpeg'in kurulu olduğundan emin olun.",
-            )
+            QMessageBox.warning(self, loc("ffmpeg_missing_title"), loc("ffmpeg_missing_msg"))
             return
 
         tag_suffix = "_crop" if crop_box is not None else "_trim"
-        default_name = f"{video_path.stem}{tag_suffix}{video_path.suffix}"
+        default_suffix = video_path.suffix or ".mp4"
+        default_name = f"{video_path.stem}{tag_suffix}{default_suffix}"
         default_path = str(video_path.parent / default_name)
 
-        save_title = "Kırpılan Videoyu Kaydet" if crop_box is not None else "Kesilen Videoyu Kaydet"
+        save_title = (
+            loc("video_crop_save_title")
+            if crop_box is not None
+            else loc("video_trim_save_title")
+        )
         save_path, _ = QFileDialog.getSaveFileName(
             self,
             save_title,
             default_path,
-            f"Video (*{video_path.suffix});;Tüm Dosyalar (*)",
+            f"{loc('filter_videos')} (*{default_suffix});;{loc('filter_all_files')} (*)",
         )
         if not save_path:
             return
 
         out_path = Path(save_path)
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(default_suffix)
         if out_path.resolve() == video_path.resolve():
             QMessageBox.warning(
-                self,
-                "Geçersiz Dosya Adı",
-                "Orijinal dosyanın üzerine doğrudan yazılamaz.\nLütfen farklı bir dosya adı seçin.",
+                self, loc("invalid_filename_title"), loc("cannot_overwrite_source")
             )
             return
 
-        # Show modal waiting progress dialog
         status_msg = (
-            "Video alanı ve süresi kırpılıyor, lütfen bekleyin..."
+            loc("video_crop_progress")
             if crop_box is not None
-            else "Video kesiliyor ve kaydediliyor, lütfen bekleyin..."
+            else loc("video_trim_progress")
         )
-        progress = QProgressDialog(
-            status_msg,
-            None,
-            0,
-            0,
-            self,
-        )
-        progress.setWindowTitle("Video İşleniyor")
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
-        progress.show()
+        progress = self._create_modal_progress(loc("video_processing_title"), status_msg)
 
         # Stop playback during trim
         self._video_player.pause()
 
-        # Run worker
-        self._trim_worker = VideoTrimWorker(
+        worker = VideoTrimWorker(
             ffmpeg_exe=ffmpeg_exe,
             input_path=video_path,
             output_path=out_path,
@@ -1224,15 +1449,21 @@ class MainWindow(QMainWindow):
             crop_box=crop_box,
             parent=self,
         )
+        self._trim_worker = worker
 
         def on_trim_finished(success: bool, msg: str, final_path: str):
             progress.close()
+            progress.deleteLater()
+            if self._trim_worker is worker:
+                self._trim_worker = None
+            worker.wait(500)
+            if not worker.isRunning():
+                worker.deleteLater()
             if success:
                 reply = QMessageBox.question(
                     self,
-                    "İşlem Tamamlandı",
-                    f"Video başarıyla kaydedildi:\n{out_path.name}\n\n"
-                    "Yeni videoyu şimdi açmak ister misiniz?",
+                    loc("video_done_title"),
+                    loc("video_trim_done_msg").format(out_path.name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -1241,77 +1472,73 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.critical(
                     self,
-                    "İşlem Hatası",
-                    f"Video işlenemedi:\n{msg}",
+                    loc("video_process_error_title"),
+                    loc("video_process_error_msg").format(msg),
                 )
 
-        self._trim_worker.finished.connect(on_trim_finished)
-        self._trim_worker.start()
+        worker.finished.connect(on_trim_finished)
+        worker.start()
 
     def _convert_video_to_compatible(self, video_path: Path) -> None:
         """Convert an unplayable or black-screen video to standard H.264 MP4."""
+        if self._has_running_video_worker():
+            QMessageBox.information(self, loc("info_title"), loc("video_busy_msg"))
+            return
+
         from app.video_trim import get_ffmpeg_executable, VideoTranscodeWorker
         ffmpeg_exe = get_ffmpeg_executable()
         if not ffmpeg_exe:
-            QMessageBox.warning(
-                self,
-                "FFmpeg Bulunamadı",
-                "Video dönüştürme işlemi için dahili FFmpeg bileşeni bulunamadı.\n"
-                "Lütfen uygulamanın dosyalarının eksiksiz olduğundan emin olun.",
-            )
+            QMessageBox.warning(self, loc("ffmpeg_missing_title"), loc("ffmpeg_missing_msg"))
             return
 
-        default_name = f"{video_path.stem}_uyumlu.mp4"
+        default_name = f"{video_path.stem}_compatible.mp4"
         default_path = str(video_path.parent / default_name)
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Uyumlu MP4 Olarak Kaydet",
+            loc("video_transcode_save_title"),
             default_path,
-            "MP4 Video (*.mp4);;Tüm Dosyalar (*)",
+            f"MP4 Video (*.mp4);;{loc('filter_all_files')} (*)",
         )
         if not save_path:
             return
 
         out_path = Path(save_path)
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(".mp4")
         if out_path.resolve() == video_path.resolve():
             QMessageBox.warning(
-                self,
-                "Geçersiz Dosya Adı",
-                "Orijinal dosyanın üzerine doğrudan yazılamaz.\nLütfen farklı bir dosya adı seçin.",
+                self, loc("invalid_filename_title"), loc("cannot_overwrite_source")
             )
             return
 
-        progress = QProgressDialog(
-            "Video standart H.264 MP4 formatına dönüştürülüyor...\nLütfen bekleyin.",
-            None,
-            0,
-            0,
-            self,
+        progress = self._create_modal_progress(
+            loc("video_transcode_title"), loc("video_transcode_progress")
         )
-        progress.setWindowTitle("Video Dönüştürülüyor")
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
-        progress.show()
 
         self._video_player.pause()
 
-        self._transcode_worker = VideoTranscodeWorker(
+        worker = VideoTranscodeWorker(
             ffmpeg_exe=ffmpeg_exe,
             input_path=video_path,
             output_path=out_path,
             parent=self,
         )
+        self._transcode_worker = worker
 
         def on_transcode_finished(success: bool, msg: str, final_path: str):
             progress.close()
+            progress.deleteLater()
+            if self._transcode_worker is worker:
+                self._transcode_worker = None
+            worker.wait(500)
+            if not worker.isRunning():
+                worker.deleteLater()
             if success:
                 reply = QMessageBox.question(
                     self,
-                    "Dönüştürme Tamamlandı",
-                    f"Video başarıyla standart MP4 formatına dönüştürüldü:\n{out_path.name}\n\n"
-                    "Dönüştürülen videoyu şimdi açmak ister misiniz?",
+                    loc("video_transcode_done_title"),
+                    loc("video_transcode_done_msg").format(out_path.name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -1320,12 +1547,12 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.critical(
                     self,
-                    "Dönüştürme Hatası",
-                    f"Video dönüştürülemedi:\n{msg}",
+                    loc("video_transcode_error_title"),
+                    loc("video_transcode_error_msg").format(msg),
                 )
 
-        self._transcode_worker.finished.connect(on_transcode_finished)
-        self._transcode_worker.start()
+        worker.finished.connect(on_transcode_finished)
+        worker.start()
 
     def _on_enhance_shortcut(self) -> None:
         """Toggle smart enhance in video mode or apply smart adjustment in image mode."""
@@ -1338,68 +1565,64 @@ class MainWindow(QMainWindow):
 
     def _execute_video_enhance(self, video_path: Path) -> None:
         """Enhance video quality, denoise, and sharpen via FFmpeg in a background thread."""
+        if self._has_running_video_worker():
+            QMessageBox.information(self, loc("info_title"), loc("video_busy_msg"))
+            return
+
         from app.video_trim import get_ffmpeg_executable, VideoEnhanceWorker
         ffmpeg_exe = get_ffmpeg_executable()
         if not ffmpeg_exe:
-            QMessageBox.warning(
-                self,
-                "FFmpeg Bulunamadı",
-                "Video iyileştirme işlemi için FFmpeg bileşeni bulunamadı.\n"
-                "Lütfen FFmpeg'in kurulu olduğundan emin olun.",
-            )
+            QMessageBox.warning(self, loc("ffmpeg_missing_title"), loc("ffmpeg_missing_msg"))
             return
 
-        default_name = f"{video_path.stem}_iyilestirilmis.mp4"
+        default_name = f"{video_path.stem}_enhanced.mp4"
         default_path = str(video_path.parent / default_name)
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "İyileştirilmiş Videoyu Kaydet",
+            loc("video_enhance_save_title"),
             default_path,
-            "MP4 Video (*.mp4);;Tüm Dosyalar (*)",
+            f"MP4 Video (*.mp4);;{loc('filter_all_files')} (*)",
         )
         if not save_path:
             return
 
         out_path = Path(save_path)
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(".mp4")
         if out_path.resolve() == video_path.resolve():
             QMessageBox.warning(
-                self,
-                "Geçersiz Dosya Adı",
-                "Orijinal dosyanın üzerine doğrudan yazılamaz.\nLütfen farklı bir dosya adı seçin.",
+                self, loc("invalid_filename_title"), loc("cannot_overwrite_source")
             )
             return
 
-        progress = QProgressDialog(
-            "Video parazitleri temizleniyor, kenarlar netleştiriliyor ve renkler canlandırılıyor...\nLütfen bekleyin.",
-            None,
-            0,
-            0,
-            self,
+        progress = self._create_modal_progress(
+            loc("video_enhance_title"), loc("video_enhance_progress")
         )
-        progress.setWindowTitle("Video İyileştiriliyor")
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setValue(0)
-        progress.show()
 
         self._video_player.pause()
 
-        self._enhance_worker = VideoEnhanceWorker(
+        worker = VideoEnhanceWorker(
             ffmpeg_exe=ffmpeg_exe,
             input_path=video_path,
             output_path=out_path,
             parent=self,
         )
+        self._enhance_worker = worker
 
         def on_enhance_finished(success: bool, msg: str, final_path: str):
             progress.close()
+            progress.deleteLater()
+            if self._enhance_worker is worker:
+                self._enhance_worker = None
+            worker.wait(500)
+            if not worker.isRunning():
+                worker.deleteLater()
             if success:
                 reply = QMessageBox.question(
                     self,
-                    "İşlem Tamamlandı",
-                    f"Video kalitesi başarıyla artırıldı ve kaydedildi:\n{out_path.name}\n\n"
-                    "İyileştirilmiş videoyu şimdi açmak ister misiniz?",
+                    loc("video_done_title"),
+                    loc("video_enhance_done_msg").format(out_path.name),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -1408,12 +1631,12 @@ class MainWindow(QMainWindow):
             else:
                 QMessageBox.critical(
                     self,
-                    "İşlem Hatası",
-                    f"Video iyileştirilemedi:\n{msg}",
+                    loc("video_process_error_title"),
+                    loc("video_enhance_error_msg").format(msg),
                 )
 
-        self._enhance_worker.finished.connect(on_enhance_finished)
-        self._enhance_worker.start()
+        worker.finished.connect(on_enhance_finished)
+        worker.start()
 
     # ── Delete ──────────────────────────────────────────────────────────
 
@@ -1437,6 +1660,8 @@ class MainWindow(QMainWindow):
         # Release any open media file handle before deleting (required on Windows)
         if self._stack.currentIndex() == 2:
             self._video_player.cleanup()
+        elif self._stack.currentIndex() == 1:
+            self._image_viewer.clear()
 
         try:
             from send2trash import send2trash
@@ -1452,12 +1677,16 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, loc("error_title"), loc("delete_failed").format(e))
             return
 
+        was_in_playlist = self._is_playlist_active()
+        self._playlist_panel.remove_file(file_to_delete)
         next_path = self._file_manager.delete_current()
 
-        if next_path:
+        if was_in_playlist and self._is_playlist_active() and self._playlist_panel.manager.current_file is not None:
+            self._open_playlist_target(str(self._playlist_panel.manager.current_file))
+        elif next_path:
             self._navigate_to(next_path)
-            self._update_toolbar_info()
         else:
+            self._image_viewer.clear()
             self._stack.setCurrentIndex(0)
             self._top_toolbar.clear()
             self._bottom_toolbar.clear()
@@ -1469,8 +1698,10 @@ class MainWindow(QMainWindow):
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
                 if url.isLocalFile():
-                    event.acceptProposedAction()
-                    return
+                    p = Path(url.toLocalFile())
+                    if p.is_file() and p.suffix.lower() in FileManager.ALL_EXTENSIONS:
+                        event.acceptProposedAction()
+                        return
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
@@ -1478,8 +1709,8 @@ class MainWindow(QMainWindow):
         for url in urls:
             if url.isLocalFile():
                 file_path = url.toLocalFile()
-                suffix = Path(file_path).suffix.lower()
-                if suffix in FileManager.ALL_EXTENSIONS:
+                p = Path(file_path)
+                if p.is_file() and p.suffix.lower() in FileManager.ALL_EXTENSIONS:
                     self.open_file(file_path)
                     return
         event.ignore()
@@ -1500,6 +1731,8 @@ class MainWindow(QMainWindow):
 
     def set_mode(self, mode: str) -> None:
         """Apply simple or advanced mode to toolbars and panels."""
+        if mode not in ("simple", "advanced"):
+            mode = "advanced"
         self._current_mode = mode
         if hasattr(self, "_top_toolbar"):
             self._top_toolbar.set_mode(mode)
@@ -1510,29 +1743,50 @@ class MainWindow(QMainWindow):
             self._adjustments_panel.setVisible(False)
 
     def closeEvent(self, event) -> None:
-        """Safely terminate any background FFmpeg workers and players on exit."""
+        """Safely terminate any background FFmpeg workers, update checks, and players on exit."""
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        if hasattr(self, "_hover_timer"):
+            self._hover_timer.stop()
+        if hasattr(self, "_toast_timer"):
+            self._toast_timer.stop()
+        if hasattr(self, "_image_viewer") and self._image_viewer:
+            self._image_viewer.clear()
         if hasattr(self, "_video_player") and self._video_player:
             self._video_player.cleanup()
         for worker_attr in ("_update_worker", "_manual_update_worker"):
             w = getattr(self, worker_attr, None)
-            if w is not None and w.isRunning():
-                w.quit()
-                w.wait(500)
-        if hasattr(self, "_trim_worker") and self._trim_worker and self._trim_worker.isRunning():
-            self._trim_worker.terminate()
-            self._trim_worker.wait(1000)
-        if (
-            hasattr(self, "_transcode_worker")
-            and self._transcode_worker
-            and self._transcode_worker.isRunning()
-        ):
-            self._transcode_worker.terminate()
-            self._transcode_worker.wait(1000)
-        if (
-            hasattr(self, "_enhance_worker")
-            and self._enhance_worker
-            and self._enhance_worker.isRunning()
-        ):
-            self._enhance_worker.terminate()
-            self._enhance_worker.wait(1000)
+            setattr(self, worker_attr, None)
+            if w is not None:
+                try:
+                    w.finished_check.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                try:
+                    if w.isRunning():
+                        w.cancel()
+                        w.wait(200)
+                        if w.isRunning():
+                            detach_running_thread(w)
+                        else:
+                            w.deleteLater()
+                    else:
+                        w.deleteLater()
+                except RuntimeError:
+                    pass
+        for worker_attr in ("_trim_worker", "_transcode_worker", "_enhance_worker"):
+            w = getattr(self, worker_attr, None)
+            setattr(self, worker_attr, None)
+            if w is not None:
+                try:
+                    if w.isRunning():
+                        if hasattr(w, "cancel"):
+                            w.cancel()
+                            w.wait(2000)
+                        if w.isRunning():
+                            w.terminate()
+                            w.wait(1000)
+                except RuntimeError:
+                    pass
         super().closeEvent(event)

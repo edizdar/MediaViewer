@@ -15,7 +15,7 @@ import java.io.ByteArrayOutputStream
  * Pure-Kotlin Coil Decoder for baseline TIFF (.tif / .tiff) images.
  * Supports Little-Endian (II) and Big-Endian (MM), 8/16-bit Grayscale / RGB / RGBA / CMYK,
  * uncompressed (1), PackBits (32773), and LZW (5) strip compression with PlanarConfiguration=1
- * and Predictor=1. Rejects unsupported variants cleanly by returning null.
+ * and Predictor=1 or Predictor=2 (horizontal differencing). Rejects unsupported variants cleanly by returning null.
  */
 class TiffDecoder(
     private val source: SourceResult,
@@ -23,34 +23,55 @@ class TiffDecoder(
 ) : Decoder {
 
     override suspend fun decode(): DecodeResult? {
-        val buffered = source.source.source()
-        if (!buffered.request(8)) return null
-        val bytes = buffered.peek().readByteArray()
-        val fullBitmap = decodeTiff(bytes) ?: return null
+        return try {
+            val buffered = source.source.source()
+            if (!buffered.request(8)) return null
+            val bytes = readBoundedPeek(buffered, MAX_INPUT_BYTES) ?: return null
+            val fullBitmap = decodeTiff(bytes) ?: return null
 
-        val targetW = options.size.width.pxOrElse { fullBitmap.width }
-        val targetH = options.size.height.pxOrElse { fullBitmap.height }
-        val isSampled: Boolean
-        val outBitmap: Bitmap
-        if (targetW > 0 && targetH > 0 && (fullBitmap.width > targetW || fullBitmap.height > targetH)) {
-            val scale = minOf(
-                targetW.toFloat() / fullBitmap.width.toFloat(),
-                targetH.toFloat() / fullBitmap.height.toFloat()
+            val targetW = options.size.width.pxOrElse { fullBitmap.width }
+            val targetH = options.size.height.pxOrElse { fullBitmap.height }
+            val isSampled: Boolean
+            val outBitmap: Bitmap
+            if (targetW > 0 && targetH > 0 && (fullBitmap.width > targetW || fullBitmap.height > targetH)) {
+                val scale = minOf(
+                    targetW.toFloat() / fullBitmap.width.toFloat(),
+                    targetH.toFloat() / fullBitmap.height.toFloat()
+                )
+                val sw = maxOf(1, (fullBitmap.width * scale).toInt())
+                val sh = maxOf(1, (fullBitmap.height * scale).toInt())
+                outBitmap = Bitmap.createScaledBitmap(fullBitmap, sw, sh, true)
+                if (outBitmap !== fullBitmap) fullBitmap.recycle()
+                isSampled = true
+            } else {
+                outBitmap = fullBitmap
+                isSampled = false
+            }
+
+            DecodeResult(
+                drawable = BitmapDrawable(options.context.resources, outBitmap),
+                isSampled = isSampled
             )
-            val sw = maxOf(1, (fullBitmap.width * scale).toInt())
-            val sh = maxOf(1, (fullBitmap.height * scale).toInt())
-            outBitmap = Bitmap.createScaledBitmap(fullBitmap, sw, sh, true)
-            if (outBitmap !== fullBitmap) fullBitmap.recycle()
-            isSampled = true
-        } else {
-            outBitmap = fullBitmap
-            isSampled = false
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
         }
+    }
 
-        return DecodeResult(
-            drawable = BitmapDrawable(options.context.resources, outBitmap),
-            isSampled = isSampled
-        )
+    private fun readBoundedPeek(buffered: okio.BufferedSource, maxBytes: Long): ByteArray? {
+        val peek = buffered.peek()
+        val out = ByteArrayOutputStream()
+        val chunk = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = peek.read(chunk)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(chunk, 0, read)
+        }
+        return out.toByteArray()
     }
 
     class Factory : Decoder.Factory {
@@ -63,18 +84,22 @@ class TiffDecoder(
             if (mime == "image/tiff" || mime == "image/tif") {
                 return TiffDecoder(result, options)
             }
-            val buf = result.source.source()
-            if (buf.request(4)) {
-                val peek = buf.peek()
-                val b0 = peek.readByte().toInt() and 0xFF
-                val b1 = peek.readByte().toInt() and 0xFF
-                val b2 = peek.readByte().toInt() and 0xFF
-                val b3 = peek.readByte().toInt() and 0xFF
-                val isLe = b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00
-                val isBe = b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A
-                if (isLe || isBe) {
-                    return TiffDecoder(result, options)
+            try {
+                val buf = result.source.source()
+                if (buf.request(4)) {
+                    val peek = buf.peek()
+                    val b0 = peek.readByte().toInt() and 0xFF
+                    val b1 = peek.readByte().toInt() and 0xFF
+                    val b2 = peek.readByte().toInt() and 0xFF
+                    val b3 = peek.readByte().toInt() and 0xFF
+                    val isLe = b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00
+                    val isBe = b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A
+                    if (isLe || isBe) {
+                        return TiffDecoder(result, options)
+                    }
                 }
+            } catch (_: Exception) {
+                return null
             }
             return null
         }
@@ -88,11 +113,14 @@ class TiffDecoder(
         private const val TAG_PHOTOMETRIC = 262
         private const val TAG_STRIP_OFFSETS = 273
         private const val TAG_SAMPLES_PER_PIXEL = 277
+        private const val TAG_ROWS_PER_STRIP = 278
         private const val TAG_STRIP_BYTE_COUNTS = 279
         private const val TAG_PLANAR_CONFIG = 284
         private const val TAG_PREDICTOR = 317
 
         private const val MAX_DIMENSION = 8192
+        private const val MAX_PIXELS = 16_777_216L // 16 MP cap (~64 MB ARGB_8888 bitmap)
+        private const val MAX_INPUT_BYTES = 64L * 1024L * 1024L
         private const val MAX_DECODED_BYTES = 64L * 1024L * 1024L // 64 MB cap against bombs/OOM
 
         fun decodeTiff(data: ByteArray): Bitmap? {
@@ -114,6 +142,7 @@ class TiffDecoder(
             var compression = 1
             var photometric = 2
             var samplesPerPixel = 1
+            var rowsPerStrip = 0
             var planarConfig = 1
             var predictor = 1
             var bitsPerSample = intArrayOf(8)
@@ -135,6 +164,7 @@ class TiffDecoder(
                     TAG_COMPRESSION -> compression = readSingleInt(data, pos + 8, type, le)
                     TAG_PHOTOMETRIC -> photometric = readSingleInt(data, pos + 8, type, le)
                     TAG_SAMPLES_PER_PIXEL -> samplesPerPixel = readSingleInt(data, pos + 8, type, le)
+                    TAG_ROWS_PER_STRIP -> rowsPerStrip = readSingleInt(data, pos + 8, type, le)
                     TAG_STRIP_OFFSETS -> stripOffsets = readIntArray(data, pos + 8, type, count, le)
                     TAG_STRIP_BYTE_COUNTS -> stripByteCounts = readIntArray(data, pos + 8, type, count, le)
                     TAG_PLANAR_CONFIG -> planarConfig = readSingleInt(data, pos + 8, type, le)
@@ -144,10 +174,18 @@ class TiffDecoder(
 
             if (width <= 0 || height <= 0 || stripOffsets.isEmpty()) return null
             if (width > MAX_DIMENSION || height > MAX_DIMENSION) return null
+            val totalPixelsLong = width.toLong() * height.toLong()
+            if (totalPixelsLong <= 0L || totalPixelsLong > MAX_PIXELS) return null
             if (samplesPerPixel !in 1..4) return null
             if (planarConfig != 1) return null
-            if (predictor != 1) return null
-            if (photometric !in intArrayOf(0, 1, 2, 5)) return null
+            if (predictor != 1 && predictor != 2) return null
+            val validPhoto = when (photometric) {
+                0, 1 -> samplesPerPixel in 1..2
+                2 -> samplesPerPixel in 3..4
+                5 -> samplesPerPixel == 4
+                else -> false
+            }
+            if (!validPhoto) return null
             if (bitsPerSample.isEmpty()) return null
             val bps = bitsPerSample[0]
             if (bps != 8 && bps != 16) return null
@@ -155,19 +193,25 @@ class TiffDecoder(
 
             val bytesPerSample = bps / 8
             val bytesPerPixel = samplesPerPixel * bytesPerSample
-            val expectedMinLong = width.toLong() * height.toLong() * bytesPerPixel.toLong()
+            val rowStride = width * bytesPerPixel
+            val expectedMinLong = totalPixelsLong * bytesPerPixel.toLong()
             if (expectedMinLong <= 0L || expectedMinLong > MAX_DECODED_BYTES) return null
             val expectedMin = expectedMinLong.toInt()
+            val effectiveRowsPerStrip = if (rowsPerStrip > 0) minOf(rowsPerStrip, height) else height
             val maxOutput = expectedMin + (1024 * 1024) // small slack for strip padding
 
             val out = ByteArrayOutputStream(expectedMin)
             var totalDecoded = 0L
+            var rowsDecoded = 0
             for (s in stripOffsets.indices) {
+                if (rowsDecoded >= height) break
                 val off = stripOffsets[s]
                 val count = if (s < stripByteCounts.size) stripByteCounts[s] else (data.size - off)
-                if (off < 0 || off >= data.size || count <= 0) break
+                if (off < 0 || off >= data.size || count <= 0) return null
                 val safeCount = minOf(count, data.size - off)
                 val slice = data.copyOfRange(off, off + safeCount)
+                val stripRows = minOf(effectiveRowsPerStrip, height - rowsDecoded)
+                val expectedStripBytes = stripRows * rowStride
                 val remaining = (maxOutput - totalDecoded).coerceAtLeast(0L).toInt()
                 if (remaining == 0) return null
                 val decoded = when (compression) {
@@ -176,57 +220,113 @@ class TiffDecoder(
                     5 -> decodeLzw(slice, remaining) ?: return null
                     else -> return null
                 }
-                totalDecoded += decoded.size
+                val bytesToWrite = if (stripOffsets.size > 1 && decoded.size > expectedStripBytes) {
+                    expectedStripBytes
+                } else {
+                    decoded.size
+                }
+                totalDecoded += bytesToWrite
                 if (totalDecoded > maxOutput) return null
-                out.write(decoded)
+                out.write(decoded, 0, bytesToWrite)
+                rowsDecoded += bytesToWrite / rowStride
             }
 
             val raw = out.toByteArray()
             if (raw.size < expectedMin) return null
 
-            val total = width * height
-            val pixels = IntArray(total)
-            for (idx in 0 until total) {
-                val base = idx * bytesPerPixel
-                pixels[idx] = when {
-                    photometric == 5 && samplesPerPixel == 4 -> {
-                        val c = readSample(raw, base, bps, le)
-                        val m = readSample(raw, base + bytesPerSample, bps, le)
-                        val y = readSample(raw, base + bytesPerSample * 2, bps, le)
-                        val k = readSample(raw, base + bytesPerSample * 3, bps, le)
-                        val r = ((255 - c) * (255 - k)) / 255
-                        val g = ((255 - m) * (255 - k)) / 255
-                        val b = ((255 - y) * (255 - k)) / 255
-                        Color.argb(255, r, g, b)
+            if (predictor == 2) {
+                applyHorizontalPredictor(raw, width, height, samplesPerPixel, bps, le)
+            }
+
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val rowPixels = IntArray(width)
+            for (y in 0 until height) {
+                val rowBase = y * rowStride
+                for (x in 0 until width) {
+                    val base = rowBase + x * bytesPerPixel
+                    rowPixels[x] = when {
+                        photometric == 5 && samplesPerPixel == 4 -> {
+                            val c = readSample(raw, base, bps, le)
+                            val m = readSample(raw, base + bytesPerSample, bps, le)
+                            val yVal = readSample(raw, base + bytesPerSample * 2, bps, le)
+                            val k = readSample(raw, base + bytesPerSample * 3, bps, le)
+                            val r = ((255 - c) * (255 - k)) / 255
+                            val g = ((255 - m) * (255 - k)) / 255
+                            val b = ((255 - yVal) * (255 - k)) / 255
+                            Color.argb(255, r, g, b)
+                        }
+                        samplesPerPixel == 1 -> {
+                            val g0 = readSample(raw, base, bps, le)
+                            val g = if (photometric == 0) 255 - g0 else g0
+                            Color.argb(255, g, g, g)
+                        }
+                        samplesPerPixel == 2 -> {
+                            val g0 = readSample(raw, base, bps, le)
+                            val g = if (photometric == 0) 255 - g0 else g0
+                            val a = readSample(raw, base + bytesPerSample, bps, le)
+                            Color.argb(a, g, g, g)
+                        }
+                        samplesPerPixel == 3 -> {
+                            val r = readSample(raw, base, bps, le)
+                            val g = readSample(raw, base + bytesPerSample, bps, le)
+                            val b = readSample(raw, base + bytesPerSample * 2, bps, le)
+                            Color.argb(255, r, g, b)
+                        }
+                        else -> {
+                            val r = readSample(raw, base, bps, le)
+                            val g = readSample(raw, base + bytesPerSample, bps, le)
+                            val b = readSample(raw, base + bytesPerSample * 2, bps, le)
+                            val a = readSample(raw, base + bytesPerSample * 3, bps, le)
+                            Color.argb(a, r, g, b)
+                        }
                     }
-                    samplesPerPixel == 1 -> {
-                        val g0 = readSample(raw, base, bps, le)
-                        val g = if (photometric == 0) 255 - g0 else g0
-                        Color.argb(255, g, g, g)
+                }
+                bitmap.setPixels(rowPixels, 0, width, 0, y, width, 1)
+            }
+
+            return bitmap
+        }
+
+        internal fun applyHorizontalPredictor(
+            raw: ByteArray,
+            width: Int,
+            height: Int,
+            samplesPerPixel: Int,
+            bps: Int,
+            le: Boolean
+        ) {
+            val bytesPerSample = bps / 8
+            val bytesPerPixel = samplesPerPixel * bytesPerSample
+            val rowStride = width * bytesPerPixel
+            for (y in 0 until height) {
+                val rowBase = y * rowStride
+                if (bps == 8) {
+                    for (x in 1 until width) {
+                        val cur = rowBase + x * bytesPerPixel
+                        val prev = cur - bytesPerPixel
+                        for (c in 0 until samplesPerPixel) {
+                            raw[cur + c] = ((raw[cur + c].toInt() + raw[prev + c].toInt()) and 0xFF).toByte()
+                        }
                     }
-                    samplesPerPixel == 2 -> {
-                        val g0 = readSample(raw, base, bps, le)
-                        val g = if (photometric == 0) 255 - g0 else g0
-                        val a = readSample(raw, base + bytesPerSample, bps, le)
-                        Color.argb(a, g, g, g)
-                    }
-                    samplesPerPixel == 3 -> {
-                        val r = readSample(raw, base, bps, le)
-                        val g = readSample(raw, base + bytesPerSample, bps, le)
-                        val b = readSample(raw, base + bytesPerSample * 2, bps, le)
-                        Color.argb(255, r, g, b)
-                    }
-                    else -> {
-                        val r = readSample(raw, base, bps, le)
-                        val g = readSample(raw, base + bytesPerSample, bps, le)
-                        val b = readSample(raw, base + bytesPerSample * 2, bps, le)
-                        val a = readSample(raw, base + bytesPerSample * 3, bps, le)
-                        Color.argb(a, r, g, b)
+                } else if (bps == 16) {
+                    for (x in 1 until width) {
+                        val cur = rowBase + x * bytesPerPixel
+                        val prev = cur - bytesPerPixel
+                        for (c in 0 until samplesPerPixel) {
+                            val curPos = cur + c * 2
+                            val prevPos = prev + c * 2
+                            val sum = (readU16(raw, curPos, le) + readU16(raw, prevPos, le)) and 0xFFFF
+                            if (le) {
+                                raw[curPos] = (sum and 0xFF).toByte()
+                                raw[curPos + 1] = ((sum ushr 8) and 0xFF).toByte()
+                            } else {
+                                raw[curPos] = ((sum ushr 8) and 0xFF).toByte()
+                                raw[curPos + 1] = (sum and 0xFF).toByte()
+                            }
+                        }
                     }
                 }
             }
-
-            return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
         }
 
         private fun readSample(raw: ByteArray, pos: Int, bps: Int, le: Boolean): Int {
@@ -291,8 +391,10 @@ class TiffDecoder(
             }
         }
 
-        private fun decodePackBits(src: ByteArray, maxOutput: Int): ByteArray? {
-            val out = ByteArrayOutputStream(minOf(src.size * 2, maxOutput))
+        internal fun decodePackBits(src: ByteArray, maxOutput: Int): ByteArray? {
+            if (maxOutput < 0) return null
+            val initCap = (src.size.toLong() * 2L).coerceIn(256L, maxOf(256L, maxOutput.toLong())).toInt()
+            val out = ByteArrayOutputStream(initCap)
             var i = 0
             while (i < src.size) {
                 val n = src[i++].toInt()
@@ -317,7 +419,8 @@ class TiffDecoder(
             return out.toByteArray()
         }
 
-        private fun decodeLzw(src: ByteArray, maxOutput: Int): ByteArray? {
+        internal fun decodeLzw(src: ByteArray, maxOutput: Int): ByteArray? {
+            if (maxOutput < 0) return null
             val clearCode = 256
             val eoiCode = 257
             var bitPos = 0L
@@ -348,7 +451,8 @@ class TiffDecoder(
             }
 
             resetTable()
-            val out = ByteArrayOutputStream(minOf(src.size * 2, maxOutput))
+            val initCap = (src.size.toLong() * 2L).coerceIn(256L, maxOf(256L, maxOutput.toLong())).toInt()
+            val out = ByteArrayOutputStream(initCap)
             var oldCode = -1
 
             while (true) {

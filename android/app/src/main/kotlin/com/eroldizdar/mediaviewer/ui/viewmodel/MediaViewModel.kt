@@ -10,7 +10,9 @@ import com.eroldizdar.mediaviewer.data.DeleteRequestResult
 import com.eroldizdar.mediaviewer.data.MediaRepository
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaTypeFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +31,8 @@ data class GalleryUiState(
 data class ViewerUiState(
     val items: List<MediaItem> = emptyList(),
     val initialIndex: Int = 0,
-    val isExternal: Boolean = false
+    val isExternal: Boolean = false,
+    val sessionId: Long = 0L
 )
 
 class MediaViewModel(
@@ -41,6 +44,13 @@ class MediaViewModel(
 
     private val _viewerState = MutableStateFlow<ViewerUiState?>(null)
     val viewerState: StateFlow<ViewerUiState?> = _viewerState.asStateFlow()
+
+    private var loadMediaJob: Job? = null
+    private var loadM3uJob: Job? = null
+    private var openUriJob: Job? = null
+    private var nextViewerSessionId: Long = 1L
+
+    var handledInitialIntent: Boolean = false
 
     fun updatePermissionStatus(granted: Boolean, context: Context) {
         _galleryState.update { it.copy(hasPermission = granted) }
@@ -59,51 +69,85 @@ class MediaViewModel(
     }
 
     fun loadLocalM3uFiles(context: Context) {
-        viewModelScope.launch {
+        val appContext = context.applicationContext
+        loadMediaJob?.cancel()
+        loadM3uJob?.cancel()
+        loadM3uJob = viewModelScope.launch {
             _galleryState.update { it.copy(isLoading = true) }
-            val m3uFiles = repository.queryLocalM3uFiles(context)
-            _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
+            try {
+                val m3uFiles = repository.queryLocalM3uFiles(appContext)
+                _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _galleryState.update { it.copy(isLoading = false) }
+            }
         }
     }
 
     fun loadMedia(context: Context) {
-        viewModelScope.launch {
+        val appContext = context.applicationContext
+        loadMediaJob?.cancel()
+        loadMediaJob = viewModelScope.launch {
             _galleryState.update { it.copy(isLoading = true) }
             val currentFilter = _galleryState.value.currentFilter
-            if (currentFilter == MediaTypeFilter.IPTV) {
-                val m3uFiles = repository.queryLocalM3uFiles(context)
-                _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
-            } else {
-                val items = repository.queryAllMedia(context, currentFilter)
-                _galleryState.update { it.copy(mediaList = items, isLoading = false) }
-                // Scan M3U files in background without delaying initial gallery display
-                viewModelScope.launch {
-                    val m3uFiles = repository.queryLocalM3uFiles(context)
-                    _galleryState.update { it.copy(localM3uFiles = m3uFiles) }
+            try {
+                if (currentFilter == MediaTypeFilter.IPTV) {
+                    val m3uFiles = repository.queryLocalM3uFiles(appContext)
+                    _galleryState.update { it.copy(localM3uFiles = m3uFiles, isLoading = false) }
+                } else {
+                    val items = repository.queryAllMedia(appContext, currentFilter)
+                    if (_galleryState.value.currentFilter == currentFilter) {
+                        _galleryState.update { it.copy(mediaList = items, isLoading = false) }
+                    } else {
+                        _galleryState.update { it.copy(isLoading = false) }
+                    }
+                    // Scan M3U files in background without delaying initial gallery display
+                    loadM3uJob?.cancel()
+                    loadM3uJob = viewModelScope.launch {
+                        try {
+                            val m3uFiles = repository.queryLocalM3uFiles(appContext)
+                            _galleryState.update { it.copy(localM3uFiles = m3uFiles) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {}
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _galleryState.update { it.copy(isLoading = false) }
             }
         }
     }
 
     fun openMediaItem(items: List<MediaItem>, index: Int) {
+        if (items.isEmpty()) return
         _viewerState.value = ViewerUiState(
             items = items,
             initialIndex = index.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
-            isExternal = false
+            isExternal = false,
+            sessionId = nextViewerSessionId++
         )
     }
 
     fun openExternalUri(context: Context, uri: Uri, onLoaded: () -> Unit = {}) {
-        viewModelScope.launch {
+        val appContext = context.applicationContext
+        openUriJob?.cancel()
+        openUriJob = viewModelScope.launch {
             val isM3u = withContext(Dispatchers.IO) {
-                val pathOrUri = uri.toString().lowercase()
-                val mime = context.contentResolver.getType(uri)?.lowercase() ?: ""
+                val pathOrUri = uri.toString().substringBefore('?').lowercase()
+                val mime = try {
+                    appContext.contentResolver.getType(uri)?.lowercase() ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
                 var detected = pathOrUri.endsWith(".m3u") || pathOrUri.endsWith(".m3u8") ||
                         mime.contains("mpegurl") || mime.contains("m3u")
 
-                if (!detected) {
+                if (!detected && !MediaRepository.isNetworkScheme(uri.scheme)) {
                     try {
-                        context.contentResolver.query(
+                        appContext.contentResolver.query(
                             uri,
                             arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
                             null, null, null
@@ -118,13 +162,24 @@ class MediaViewModel(
                     } catch (_: Exception) {}
                 }
 
-                // Also check file content header for #EXTM3U or #EXTINF if still not recognized
-                if (!detected) {
+                // Bounded header sniff (max 256 bytes, BOM-safe) for #EXTM3U or #EXTINF without OOM on large binaries
+                if (!detected && !MediaRepository.isNetworkScheme(uri.scheme)) {
                     try {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val firstLine = java.io.BufferedReader(java.io.InputStreamReader(stream)).readLine()?.trim() ?: ""
-                            if (firstLine.startsWith("#EXTM3U", ignoreCase = true) || firstLine.startsWith("#EXTINF", ignoreCase = true)) {
-                                detected = true
+                        appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                            val headerBuf = ByteArray(256)
+                            val read = stream.read(headerBuf)
+                            if (read > 0) {
+                                val firstLine = String(headerBuf, 0, read, Charsets.UTF_8)
+                                    .removePrefix("\uFEFF")
+                                    .lineSequence()
+                                    .firstOrNull()
+                                    ?.trim()
+                                    ?: ""
+                                if (firstLine.startsWith("#EXTM3U", ignoreCase = true) ||
+                                    firstLine.startsWith("#EXTINF", ignoreCase = true)
+                                ) {
+                                    detected = true
+                                }
                             }
                         }
                     } catch (_: Exception) {}
@@ -133,26 +188,33 @@ class MediaViewModel(
             }
 
             if (isM3u) {
-                val parsedItems = com.eroldizdar.mediaviewer.util.M3uParser.parseFromUri(context, uri)
+                val parsedItems = com.eroldizdar.mediaviewer.util.M3uParser.parseFromUri(appContext, uri)
                 if (parsedItems.isNotEmpty()) {
                     _viewerState.value = ViewerUiState(
                         items = parsedItems,
                         initialIndex = 0,
-                        isExternal = true
+                        isExternal = true,
+                        sessionId = nextViewerSessionId++
                     )
                     onLoaded()
                     return@launch
                 }
             }
-            val item = repository.resolveUri(context, uri)
-            val siblings = repository.getSiblings(context, item)
-            val initialIndex = siblings.indexOfFirst { it.uriString == item.uriString }.let {
-                if (it != -1) it else 0
+            val item = repository.resolveUri(appContext, uri)
+            val canonicalUriStr = withContext(Dispatchers.IO) {
+                repository.findCanonicalMediaStoreUri(appContext, item)?.toString()
             }
+            val siblings = repository.getSiblings(appContext, item)
+            val foundIndex = siblings.indexOfFirst {
+                it.uriString == item.uriString || (canonicalUriStr != null && it.uriString == canonicalUriStr)
+            }
+            val viewerItems = if (foundIndex != -1) siblings else listOf(item)
+            val initialIndex = if (foundIndex != -1) foundIndex else 0
             _viewerState.value = ViewerUiState(
-                items = siblings,
+                items = viewerItems,
                 initialIndex = initialIndex,
-                isExternal = true
+                isExternal = true,
+                sessionId = nextViewerSessionId++
             )
             onLoaded()
         }
@@ -167,10 +229,13 @@ class MediaViewModel(
     }
 
     suspend fun requestDeleteItem(context: Context, item: MediaItem): DeleteRequestResult {
-        return repository.deleteItem(context, item)
+        return repository.deleteItem(context.applicationContext, item)
     }
 
     fun onItemDeleted(context: Context, item: MediaItem) {
+        _galleryState.update { cur ->
+            cur.copy(mediaList = cur.mediaList.filterNot { it.uriString == item.uriString })
+        }
         _viewerState.value?.let { cur ->
             val deletedIndex = cur.items.indexOfFirst { it.uriString == item.uriString }
             val newItems = cur.items.filterNot { it.uriString == item.uriString }
@@ -182,27 +247,33 @@ class MediaViewModel(
                 } else {
                     cur.initialIndex.coerceAtMost(newItems.size - 1)
                 }
-                _viewerState.value = cur.copy(items = newItems, initialIndex = targetIndex)
+                _viewerState.value = cur.copy(
+                    items = newItems,
+                    initialIndex = targetIndex,
+                    sessionId = nextViewerSessionId++
+                )
             }
         }
         loadMedia(context)
     }
 
     fun executeDeleteAfterPermission(context: Context, item: MediaItem, onDone: (Boolean) -> Unit) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
-            val success = repository.directDelete(context, item)
+            val success = repository.directDelete(appContext, item)
             if (success) {
-                onItemDeleted(context, item)
+                onItemDeleted(appContext, item)
             }
             onDone(success)
         }
     }
 
     fun deleteMediaItem(context: Context, item: MediaItem, onDone: (Boolean) -> Unit) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
-            when (val result = repository.deleteItem(context, item)) {
+            when (val result = repository.deleteItem(appContext, item)) {
                 is DeleteRequestResult.Success -> {
-                    onItemDeleted(context, item)
+                    onItemDeleted(appContext, item)
                     onDone(true)
                 }
                 is DeleteRequestResult.NeedsUserConsent -> {
@@ -221,11 +292,11 @@ class MediaViewModel(
     }
 
     suspend fun requestDeleteItems(context: Context, items: List<MediaItem>): BatchDeleteResult {
-        return repository.deleteItems(context, items)
+        return repository.deleteItems(context.applicationContext, items)
     }
 
     suspend fun copyItems(context: Context, items: List<MediaItem>, targetRelativeDir: String): BatchCopyResult {
-        return repository.copyItems(context, items, targetRelativeDir)
+        return repository.copyItems(context.applicationContext, items, targetRelativeDir)
     }
 
     fun onItemsDeleted(context: Context, items: List<MediaItem>) {
@@ -241,7 +312,8 @@ class MediaViewModel(
             } else {
                 _viewerState.value = cur.copy(
                     items = newItems,
-                    initialIndex = cur.initialIndex.coerceAtMost(newItems.size - 1)
+                    initialIndex = cur.initialIndex.coerceAtMost(newItems.size - 1),
+                    sessionId = nextViewerSessionId++
                 )
             }
         }

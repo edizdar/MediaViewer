@@ -25,6 +25,9 @@ class FileManager:
         ".mts", ".m2ts", ".m2t", ".ts", ".vob", ".ogv", ".ogm",
         ".asf", ".f4v", ".rm", ".rmvb", ".divx", ".xvid",
         ".wm", ".wmp", ".amv", ".yuv", ".mxf", ".wtv",
+    }
+
+    PLAYLIST_EXTENSIONS = {
         ".m3u", ".m3u8",
     }
 
@@ -36,21 +39,36 @@ class FileManager:
         ".amr", ".ac3", ".ape", ".mka", ".3ga",
     }
 
-    ALL_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+    MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+    ALL_EXTENSIONS = MEDIA_EXTENSIONS | PLAYLIST_EXTENSIONS
 
     def __init__(self) -> None:
         self._files: list[Path] = []
         self._current_index: int = -1
         self._directory: Optional[Path] = None
 
+    def clear(self) -> None:
+        """Reset directory file list and current selection (e.g. when playing a network stream)."""
+        self._files.clear()
+        self._current_index = -1
+        self._directory = None
+
     def load_from_file(self, file_path: str | Path) -> None:
         """Load all supported media files from the directory of the given file."""
-        path = Path(file_path).resolve()
-        if not path.is_file():
+        try:
+            path = Path(file_path).resolve()
+            if not path.is_file():
+                return
+        except OSError:
             return
 
         self._directory = path.parent
         self._scan_directory()
+
+        # If directory listing failed or omitted the explicitly opened file, keep it accessible
+        if path not in self._files and path.suffix.lower() in self.MEDIA_EXTENSIONS:
+            self._files.append(path)
+            self._files.sort(key=lambda f: f.name.lower())
 
         # Set current index to the opened file
         try:
@@ -63,14 +81,19 @@ class FileManager:
         if self._directory is None:
             return
 
-        self._files = sorted(
-            [
-                f
-                for f in self._directory.iterdir()
-                if f.is_file() and f.suffix.lower() in self.ALL_EXTENSIONS
-            ],
-            key=lambda f: f.name.lower(),
-        )
+        found: list[Path] = []
+        try:
+            for f in self._directory.iterdir():
+                try:
+                    if f.is_file() and f.suffix.lower() in self.MEDIA_EXTENSIONS:
+                        found.append(f)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+        found.sort(key=lambda f: f.name.lower())
+        self._files = found
 
     @property
     def current_file(self) -> Optional[Path]:
@@ -129,6 +152,13 @@ class FileManager:
             return False
         return p.suffix.lower() in self.AUDIO_EXTENSIONS
 
+    def is_playlist(self, path: Optional[Path] = None) -> bool:
+        """Check if the given path (or current file) is an M3U/M3U8 playlist."""
+        p = path or self.current_file
+        if p is None:
+            return False
+        return p.suffix.lower() in self.PLAYLIST_EXTENSIONS
+
     def is_playable_media(self, path: Optional[Path] = None) -> bool:
         """Check if the given path is a playable video or audio file."""
         return self.is_video(path) or self.is_audio(path)
@@ -138,7 +168,7 @@ class FileManager:
 
         Note: This only removes from the internal list, not from disk.
         """
-        if not self._files or self._current_index < 0:
+        if not (0 <= self._current_index < len(self._files)):
             return None
 
         self._files.pop(self._current_index)
@@ -161,13 +191,15 @@ class FileManager:
         img_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.IMAGE_EXTENSIONS))
         vid_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.VIDEO_EXTENSIONS))
         aud_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.AUDIO_EXTENSIONS))
-        all_exts = f"{img_exts} {vid_exts} {aud_exts}"
+        pls_exts = " ".join(f"*{ext}" for ext in sorted(FileManager.PLAYLIST_EXTENSIONS))
+        all_exts = f"{img_exts} {vid_exts} {aud_exts} {pls_exts}"
 
         return (
             f"{loc('filter_all_media')} ({all_exts});;"
             f"{loc('filter_images')} ({img_exts});;"
             f"{loc('filter_videos')} ({vid_exts});;"
             f"{loc('filter_audio')} ({aud_exts});;"
+            f"{loc('filter_playlists')} ({pls_exts});;"
             f"{loc('filter_all_files')} (*)"
         )
 

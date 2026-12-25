@@ -30,9 +30,12 @@ data class MediaItem(
     val uri: Uri
         get() = Uri.parse(uriString)
 
+    private fun unknownLabel(): String =
+        if (Locale.getDefault().language == "tr") "Bilinmiyor" else "Unknown"
+
     val formattedSize: String
         get() {
-            if (size <= 0) return "Bilinmiyor"
+            if (size <= 0) return unknownLabel()
             val kb = size / 1024.0
             val mb = kb / 1024.0
             val gb = mb / 1024.0
@@ -60,10 +63,10 @@ data class MediaItem(
 
     val formattedDate: String
         get() {
-            if (dateModified <= 0) return "Bilinmiyor"
+            if (dateModified <= 0) return unknownLabel()
             // dateModified from MediaStore can be in seconds or milliseconds
             val millis = if (dateModified < 10000000000L) dateModified * 1000 else dateModified
-            val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("tr", "TR"))
+            val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
             return sdf.format(Date(millis))
         }
 

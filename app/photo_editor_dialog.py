@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.image_loader import DIRECT_WRITABLE_EXTS, NON_ALPHA_SAVE_EXTS, RAW_EXTENSIONS, SVG_EXTENSIONS, save_qimage
 from app.localization import get_localization
 
 
@@ -121,7 +122,7 @@ def _largest_inscribed_rect(w: int, h: int, angle_rad: float) -> tuple[int, int]
         wr = (w * cos_a - h * sin_a) / cos_2a
         hr = (h * cos_a - w * sin_a) / cos_2a
 
-    return max(1, int(round(wr))), max(1, int(round(hr)))
+    return min(w, max(1, int(round(wr)))), min(h, max(1, int(round(hr))))
 
 
 def _apply_geometry(arr: np.ndarray, params: EditorParams) -> np.ndarray:
@@ -359,7 +360,7 @@ def process_photo(
 
     if apply_resize and params.resize_modified and params.resize_w > 0 and params.resize_h > 0:
         if params.resize_w != w or params.resize_h != h:
-            interp = cv2.INTER_AREA if (params.resize_w < w) else cv2.INTER_LANCZOS4
+            interp = cv2.INTER_AREA if (params.resize_w * params.resize_h < w * h) else cv2.INTER_LANCZOS4
             out = cv2.resize(out, (params.resize_w, params.resize_h), interpolation=interp)
 
     return out
@@ -560,6 +561,8 @@ class EditorCanvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if self._active_item is not None:
             valid = True
             if self._active_item.tool in ("rect", "arrow"):
@@ -942,15 +945,17 @@ class PhotoEditorDialog(QDialog):
         layout.addWidget(QLabel(self._tr("Yeniden Boyutlandırma (px):", "Resize (px):")))
         dim_row = QHBoxLayout()
         self._spin_w = QSpinBox()
-        self._spin_w.setRange(16, 16000)
+        self._spin_w.setRange(1, 32768)
         self._spin_w.setValue(self._params.resize_w)
         self._spin_h = QSpinBox()
-        self._spin_h.setRange(16, 16000)
+        self._spin_h.setRange(1, 32768)
         self._spin_h.setValue(self._params.resize_h)
         self._lock_ratio = QCheckBox(self._tr("Oranı Koru", "Lock Ratio"))
         self._lock_ratio.setChecked(True)
         self._spin_w.valueChanged.connect(self._on_w_changed)
         self._spin_h.valueChanged.connect(self._on_h_changed)
+        self._spin_w.editingFinished.connect(self._push_history)
+        self._spin_h.editingFinished.connect(self._push_history)
         dim_row.addWidget(self._spin_w)
         dim_row.addWidget(QLabel("×"))
         dim_row.addWidget(self._spin_h)
@@ -1107,17 +1112,24 @@ class PhotoEditorDialog(QDialog):
         parent_layout.addWidget(slider)
         return slider
 
+    def _effective_geometry_size(self) -> tuple[int, int]:
+        """Return (width, height) after 90-degree rotation and straighten auto-crop."""
+        fh, fw = self._full_bgra.shape[:2]
+        if self._params.rotate_90_steps % 2 == 1:
+            fw, fh = fh, fw
+        if abs(self._params.angle_deg) > 0.05:
+            fw, fh = _largest_inscribed_rect(fw, fh, math.radians(self._params.angle_deg))
+        return fw, fh
+
     def _on_w_changed(self, new_w: int) -> None:
         if self._syncing_ui:
             return
         self._params.resize_w = new_w
         self._params.resize_modified = True
         if self._lock_ratio.isChecked():
-            fh, fw = self._full_bgra.shape[:2]
-            if self._params.rotate_90_steps % 2 == 1:
-                fw, fh = fh, fw
+            fw, fh = self._effective_geometry_size()
             self._syncing_ui = True
-            new_h = max(16, int(round(new_w * (fh / max(1, fw)))))
+            new_h = max(1, int(round(new_w * (fh / max(1, fw)))))
             self._params.resize_h = new_h
             self._spin_h.setValue(new_h)
             self._syncing_ui = False
@@ -1129,22 +1141,18 @@ class PhotoEditorDialog(QDialog):
         self._params.resize_h = new_h
         self._params.resize_modified = True
         if self._lock_ratio.isChecked():
-            fh, fw = self._full_bgra.shape[:2]
-            if self._params.rotate_90_steps % 2 == 1:
-                fw, fh = fh, fw
+            fw, fh = self._effective_geometry_size()
             self._syncing_ui = True
-            new_w = max(16, int(round(new_h * (fw / max(1, fh)))))
+            new_w = max(1, int(round(new_h * (fw / max(1, fh)))))
             self._params.resize_w = new_w
             self._spin_w.setValue(new_w)
             self._syncing_ui = False
         self._update_size_label()
 
     def _apply_scale_percent(self, pct: int) -> None:
-        fh, fw = self._full_bgra.shape[:2]
-        if self._params.rotate_90_steps % 2 == 1:
-            fw, fh = fh, fw
-        nw = max(16, int(round(fw * (pct / 100.0))))
-        nh = max(16, int(round(fh * (pct / 100.0))))
+        fw, fh = self._effective_geometry_size()
+        nw = max(1, int(round(fw * (pct / 100.0))))
+        nh = max(1, int(round(fh * (pct / 100.0))))
         self._syncing_ui = True
         self._params.resize_w = nw
         self._params.resize_h = nh
@@ -1161,11 +1169,27 @@ class PhotoEditorDialog(QDialog):
             b.setChecked(mid == mode)
         if mode != "none" and self._bg_mask_full is None:
             self._bg_status.setText(self._tr("Arka plan analiz ediliyor...", "Analyzing background..."))
-            if self._mask_worker is None or not self._mask_worker.isRunning():
+            running = False
+            if self._mask_worker is not None:
+                try:
+                    running = self._mask_worker.isRunning()
+                except RuntimeError:
+                    self._mask_worker = None
+            if not running:
                 worker = BackgroundMaskWorker(self._full_bgra, parent=None)
                 _ACTIVE_MASK_WORKERS.add(worker)
                 worker.finished_mask.connect(self._on_mask_ready)
-                worker.finished.connect(lambda w=worker: (_ACTIVE_MASK_WORKERS.discard(w), w.deleteLater()))
+
+                def _cleanup_worker(w=worker) -> None:
+                    _ACTIVE_MASK_WORKERS.discard(w)
+                    try:
+                        if self._mask_worker is w:
+                            self._mask_worker = None
+                    except RuntimeError:
+                        pass
+                    w.deleteLater()
+
+                worker.finished.connect(_cleanup_worker)
                 self._mask_worker = worker
                 worker.start()
         else:
@@ -1173,6 +1197,7 @@ class PhotoEditorDialog(QDialog):
             self._push_history()
 
     def _on_mask_ready(self, mask: Optional[np.ndarray]) -> None:
+        self._mask_worker = None
         if mask is None:
             self._params.bg_mode = "none"
             for mid, b in self._bg_btns.items():
@@ -1185,7 +1210,8 @@ class PhotoEditorDialog(QDialog):
         self._bg_mask_preview = cv2.resize(mask, (pw, ph), interpolation=cv2.INTER_LINEAR)
         self._bg_status.setText(self._tr("Arka plan algılandı ✓", "Background detected ✓"))
         self._render_preview()
-        self._push_history()
+        if self._params.bg_mode != "none":
+            self._push_history()
 
     def _render_preview(self) -> None:
         processed = process_photo(self._preview_bgra, self._params, self._bg_mask_preview, apply_resize=False)
@@ -1193,12 +1219,18 @@ class PhotoEditorDialog(QDialog):
         self._update_size_label()
 
     def _update_size_label(self) -> None:
+        if self._params.resize_modified:
+            out_w, out_h = self._params.resize_w, self._params.resize_h
+        else:
+            out_w, out_h = self._effective_geometry_size()
         self._size_info.setText(
-            f"{self._tr('Çıktı Boyutu', 'Output Size')}: {self._params.resize_w} × {self._params.resize_h} px"
+            f"{self._tr('Çıktı Boyutu', 'Output Size')}: {out_w} × {out_h} px"
         )
 
     def _push_history(self) -> None:
         snap = (deepcopy(self._params), self._canvas.get_markup_items())
+        if self._history_idx >= 0 and self._history[self._history_idx] == snap:
+            return
         if self._history_idx < len(self._history) - 1:
             self._history = self._history[: self._history_idx + 1]
         self._history.append(snap)
@@ -1268,12 +1300,20 @@ class PhotoEditorDialog(QDialog):
         out_qimg = bgra_to_qimage(out_bgra)
         out_qimg = render_markup_onto_qimage(out_qimg, self._canvas.get_markup_items())
 
+        readonly_exts = RAW_EXTENSIONS | SVG_EXTENSIONS | {".psd", ".dds", ".qoi"}
         if overwrite and self._source_path:
             target = self._source_path
-            if self._params.bg_mode == "remove" and target.suffix.lower() in (".jpg", ".jpeg"):
+            src_ext = target.suffix.lower()
+            if self._params.bg_mode == "remove" and src_ext in NON_ALPHA_SAVE_EXTS:
                 target = target.with_name(f"{target.stem}_nobg.png")
+            elif src_ext in readonly_exts:
+                target = target.with_name(f"{target.stem}_edited.png")
         else:
-            default_ext = ".png" if self._params.bg_mode == "remove" else (self._source_path.suffix if self._source_path else ".png")
+            src_ext = self._source_path.suffix.lower() if self._source_path else ".png"
+            if self._params.bg_mode == "remove" or src_ext not in DIRECT_WRITABLE_EXTS:
+                default_ext = ".png"
+            else:
+                default_ext = self._source_path.suffix
             default_name = f"{self._source_path.stem}_edited{default_ext}" if self._source_path else f"edited{default_ext}"
             default_dir = str(self._source_path.parent / default_name) if self._source_path else default_name
             chosen, _ = QFileDialog.getSaveFileName(
@@ -1289,7 +1329,7 @@ class PhotoEditorDialog(QDialog):
                 target = target.with_suffix(".png")
 
         q_param = -1 if target.suffix.lower() in (".png", ".bmp") else self._params.export_quality
-        ok = out_qimg.save(str(target), None, q_param)
+        ok = save_qimage(out_qimg, target, q_param)
         if not ok:
             QMessageBox.warning(self, self._tr("Hata", "Error"), self._tr("Fotoğraf kaydedilemedi.", "Failed to save photo."))
             return

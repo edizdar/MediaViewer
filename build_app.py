@@ -22,7 +22,7 @@ def build_windows():
         print(f"[HATA] {spec_file} bulunamadı!")
         return False
 
-    cmd = [sys.executable, "-m", "PyInstaller", "--clean", str(spec_file)]
+    cmd = [sys.executable, "-m", "PyInstaller", "--clean", "-y", str(spec_file)]
     res = subprocess.run(cmd, cwd=str(ROOT_DIR))
     if res.returncode != 0:
         print("[HATA] Windows derlemesi başarısız oldu!")
@@ -67,10 +67,14 @@ def build_windows():
             if iss_updated != iss_text:
                 iss_file.write_text(iss_updated, encoding="utf-8")
             iscc_cands = [
-                Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe",
                 Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
                 Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
             ]
+            local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+            if local_appdata:
+                iscc_cands.insert(
+                    0, Path(local_appdata) / "Programs" / "Inno Setup 6" / "ISCC.exe"
+                )
             iscc = next((p for p in iscc_cands if p.is_file()), None)
             if iscc:
                 res_iss = subprocess.run([str(iscc), str(iss_file)], cwd=str(ROOT_DIR))
@@ -82,6 +86,8 @@ def build_windows():
                 else:
                     print("[HATA] Inno Setup derlemesi başarısız oldu!")
                     return False
+            else:
+                print("[UYARI] Inno Setup 6 (ISCC.exe) bulunamadı; MediaViewer_Setup.exe atlandı.")
     return True
 
 def build_android():

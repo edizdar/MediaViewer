@@ -1,10 +1,10 @@
 {
-  "version": "1.6.0",
-  "tag_name": "v1.6.0",
-  "release_name": "Media Viewer v1.6.0",
-  "changelog": "• Yeni format desteği: JXL (JPEG XL), TIFF/TIF (8/16/32-bit, LZW, CMYK, çok sayfalı), HEIC/HEIF, AVIF, APNG, SVG, kamera RAW ve 3GPP/3GPP2\n• Animasyon oynatma motoru: GIF, WebP ve APNG için oynat/duraklat (Space), kare/sayfa ileri-geri (, / .), 0.25x–4x hız kontrolü ve döndürme/kırpma desteği\n• Ses oynatıcı kartı (.m4a, .ogg, .opus, .mp3, .flac vb.) ve uyumsuz kodeklerde otomatik FFmpeg yedek dönüştürme\n• Linux desteği: VAAPI/VDPAU/CUDA donanım hızlandırma, xdg-open, MediaViewer_linux.spec, mediaviewer.desktop, build_linux.sh ve install.sh\n• Android geliştirmeleri: saf Kotlin TiffDecoder, coil-svg, JXL/TIFF/3GPP/OGG/M4A intent filtreleri, animasyonlu görsellerde crossfade kapatma ve MediaStore.Files ek taraması",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer_v1.6.0.exe",
-  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.0/MediaViewer_Setup.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.0"
+  "version": "1.6.1",
+  "tag_name": "v1.6.1",
+  "release_name": "Media Viewer v1.6.1",
+  "changelog": "• Kapsamlı satır satır kod denetimi ve hata ayıklama (masaüstü çekirdek, görüntü/video/ses motorları, Android veri/depo ve Compose arayüzü)\n• Masaüstü: canlı akışta Delete koruması, oynatma listesi sürükle-bırak senkronu, tam ekran durum restorasyonu, iptal edilebilir FFmpeg worker'lar, save_qimage alfa/HEIC/AVIF/JXL/Unicode desteği ve eksiksiz TR/EN (202/202 anahtar)\n• Android: sentetik ID silme riski kaldırıldı, Scoped Storage path traversal koruması, Android 11+ karma toplu silme, HLS .m3u8 düzeltmesi, TiffDecoder OOM/Predictor=2, ImageEditor EXIF/upscale sınırı, ExoPlayer/Compose state sızıntı düzeltmeleri ve 181/181 TR/EN string eşitliği\n• Derleme ve testler: 21/21 py_compile, 95/95 masaüstü regresyon testi, Android 0 hata / 0 Kotlin uyarısı / 9/9 unit test",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer_v1.6.1.exe",
+  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer_Setup.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.1"
 }

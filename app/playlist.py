@@ -15,16 +15,57 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QFrame,
     QFileDialog,
+    QMessageBox,
     QAbstractItemView,
     QSizePolicy,
 )
 
 from app.file_manager import FileManager
+from app.localization import loc
+
+STREAM_SCHEMES = (
+    "http://",
+    "https://",
+    "rtsp://",
+    "rtsps://",
+    "rtmp://",
+    "rtmps://",
+    "udp://",
+    "mms://",
+)
+
+
+def is_stream_url(target: Path | str) -> bool:
+    """Return True if target is a supported network stream URL."""
+    return str(target).strip().lower().startswith(STREAM_SCHEMES)
+
+
+def parse_extinf_title(line: str, fallback: str = "") -> str:
+    """Extract channel/item title from an #EXTINF line, ignoring commas inside quoted attributes."""
+    in_quotes = False
+    comma_idx = -1
+    for i, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == "," and not in_quotes:
+            comma_idx = i
+            break
+    if comma_idx != -1 and comma_idx < len(line) - 1:
+        title = line[comma_idx + 1:].strip()
+        if title:
+            return title
+    return fallback
+
 
 # ── Playlist file format ────────────────────────────────────────────────
 PLAYLIST_FILTER = (
     "M3U Çalma Listesi (*.m3u8 *.m3u);;MediaViewer Listesi (*.mvpl);;Tüm Dosyalar (*)"
 )
+
+
+def get_playlist_filter() -> str:
+    """Return localized file dialog filter for playlists."""
+    return loc("playlist_filter")
 
 
 class PlaylistManager:
@@ -34,7 +75,7 @@ class PlaylistManager:
         self._files: list[Path | str] = []
         self._titles: dict[str, str] = {}
         self._current_index: int = -1
-        self._name: str = "Yeni Liste"
+        self._name: str = loc("playlist_default_name")
         self._save_path: Optional[Path] = None
         self._modified: bool = False
 
@@ -86,12 +127,14 @@ class PlaylistManager:
             return self._titles[key]
         if isinstance(target, Path):
             return target.name
-        return target.split("/")[-1].split("?")[0] or target
+        return target.split("?")[0].rstrip("/").split("/")[-1] or target
 
     def add_entry(self, target: Path | str, title: str = "") -> None:
         """Add a single file path or stream URL to the playlist."""
         target_str = str(target).strip()
-        if target_str.startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+        if not target_str:
+            return
+        if is_stream_url(target_str):
             self._files.append(target_str)
             if title:
                 self._titles[target_str] = title
@@ -118,13 +161,42 @@ class PlaylistManager:
     def remove_at(self, index: int) -> None:
         if 0 <= index < len(self._files):
             removed = self._files.pop(index)
-            self._titles.pop(str(removed), None)
+            removed_key = str(removed)
+            if all(str(f) != removed_key for f in self._files):
+                self._titles.pop(removed_key, None)
             self._modified = True
-            if self._current_index >= len(self._files):
+            if not self._files:
+                self._current_index = -1
+            elif index < self._current_index:
+                self._current_index -= 1
+            elif self._current_index >= len(self._files):
                 self._current_index = len(self._files) - 1
 
+    def remove_matching(self, target: Path | str) -> bool:
+        """Remove all playlist entries matching the given path/URL."""
+        target_key = str(target if is_stream_url(target) else Path(target).resolve())
+        removed_any = False
+        for i in range(len(self._files) - 1, -1, -1):
+            if str(self._files[i]) == target_key:
+                self.remove_at(i)
+                removed_any = True
+        return removed_any
+
+    def reorder(self, new_files: list[Path | str]) -> None:
+        """Sync internal file order after drag-and-drop reordering."""
+        cur_item = self.current_file
+        self._files = list(new_files)
+        self._modified = True
+        if not self._files:
+            self._current_index = -1
+        elif cur_item is not None:
+            try:
+                self._current_index = self._files.index(cur_item)
+            except ValueError:
+                self._current_index = min(max(self._current_index, 0), len(self._files) - 1)
+
     def move_up(self, index: int) -> bool:
-        if index > 0:
+        if 0 < index < len(self._files):
             self._files[index], self._files[index - 1] = (
                 self._files[index - 1],
                 self._files[index],
@@ -138,7 +210,7 @@ class PlaylistManager:
         return False
 
     def move_down(self, index: int) -> bool:
-        if index < len(self._files) - 1:
+        if 0 <= index < len(self._files) - 1:
             self._files[index], self._files[index + 1] = (
                 self._files[index + 1],
                 self._files[index],
@@ -188,8 +260,8 @@ class PlaylistManager:
                 title = self._titles.get(
                     f_str,
                     Path(f_str).stem
-                    if not f_str.startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://"))
-                    else f_str.split("/")[-1].split("?")[0] or "Kanal",
+                    if not is_stream_url(f_str)
+                    else f_str.split("?")[0].rstrip("/").split("/")[-1] or loc("stream_default_name"),
                 )
                 lines.append(f"#EXTINF:-1,{title}")
                 lines.append(f_str)
@@ -209,7 +281,7 @@ class PlaylistManager:
     def load(self, path: Path) -> bool:
         try:
             p_path = Path(path)
-            raw_text = p_path.read_text(encoding="utf-8", errors="ignore")
+            raw_text = p_path.read_text(encoding="utf-8-sig", errors="ignore")
             if p_path.suffix.lower() in (".m3u", ".m3u8") or raw_text.lstrip().startswith("#EXTM3U"):
                 self._name = p_path.stem
                 self._files = []
@@ -220,13 +292,13 @@ class PlaylistManager:
                     if not line:
                         continue
                     if line.startswith("#EXTINF:"):
-                        parts = line.split(",", 1)
-                        if len(parts) == 2 and parts[1].strip():
-                            pending_title = parts[1].strip()
+                        parsed_title = parse_extinf_title(line)
+                        if parsed_title:
+                            pending_title = parsed_title
                     elif line.startswith("#"):
                         continue
                     else:
-                        if line.lower().startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+                        if is_stream_url(line):
                             self._files.append(line)
                             if pending_title:
                                 self._titles[line] = pending_title
@@ -245,29 +317,41 @@ class PlaylistManager:
                 return True
 
             data = json.loads(raw_text)
-            self._name = data.get("name", p_path.stem)
+            if not isinstance(data, dict):
+                return False
             raw_files = data.get("files", [])
-            self._titles = data.get("titles", {})
+            if not isinstance(raw_files, list):
+                return False
+            raw_titles = data.get("titles", {})
+            self._name = str(data.get("name") or p_path.stem)
+            self._titles = (
+                {str(k): str(v) for k, v in raw_titles.items()}
+                if isinstance(raw_titles, dict)
+                else {}
+            )
             self._files = []
             for f in raw_files:
-                if str(f).startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
-                    self._files.append(str(f))
+                f_str = str(f).strip()
+                if not f_str:
+                    continue
+                if is_stream_url(f_str):
+                    self._files.append(f_str)
                 else:
-                    p = Path(f)
+                    p = Path(f_str)
                     if p.exists():
                         self._files.append(p)
             self._current_index = 0 if self._files else -1
             self._save_path = p_path
             self._modified = False
             return True
-        except (json.JSONDecodeError, KeyError, OSError):
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, OSError):
             return False
 
-    def new(self, name: str = "Yeni Liste") -> None:
+    def new(self, name: Optional[str] = None) -> None:
         self._files.clear()
         self._titles.clear()
         self._current_index = -1
-        self._name = name
+        self._name = name if name is not None else loc("playlist_default_name")
         self._save_path = None
         self._modified = False
 
@@ -276,9 +360,9 @@ class PlaylistManager:
 
 def _file_icon(path: Path | str) -> str:
     """Return an emoji icon based on file or stream type."""
-    path_str = str(path).lower()
-    if path_str.startswith(("http://", "https://", "rtsp://", "rtmp://", "udp://")):
+    if is_stream_url(path):
         return "📺"
+    path_str = str(path).lower()
     ext = Path(path_str.split("?")[0]).suffix.lower()
     if ext in FileManager.IMAGE_EXTENSIONS:
         return "🖼"
@@ -339,6 +423,7 @@ class PlaylistPanel(QWidget):
         )
 
         self._manager = PlaylistManager()
+        self._using_default_name = True
         self._setup_ui()
         self._connect_signals()
 
@@ -348,8 +433,8 @@ class PlaylistPanel(QWidget):
 
     @property
     def is_active(self) -> bool:
-        """True when the playlist has items and the panel is visible."""
-        return self.isVisible() and not self._manager.is_empty
+        """True when the playlist has items and the panel is shown (not explicitly hidden)."""
+        return not self.isHidden() and not self._manager.is_empty
 
     # ── UI ──────────────────────────────────────────────────────────────
 
@@ -359,14 +444,14 @@ class PlaylistPanel(QWidget):
         layout.setSpacing(6)
 
         # Title
-        title = QLabel("📋  Oynatma Listesi")
-        title.setStyleSheet(
+        self._title_label = QLabel(loc("playlist_title"))
+        self._title_label.setStyleSheet(
             "font-size: 15px; font-weight: bold; color: #cdd6f4; padding-bottom: 2px;"
         )
-        layout.addWidget(title)
+        layout.addWidget(self._title_label)
 
         # Playlist name
-        self._name_label = QLabel("Yeni Liste")
+        self._name_label = QLabel(loc("playlist_default_name"))
         self._name_label.setStyleSheet(
             "font-size: 12px; color: #a6adc8; padding-bottom: 4px;"
         )
@@ -381,13 +466,13 @@ class PlaylistPanel(QWidget):
         top_row = QHBoxLayout()
         top_row.setSpacing(4)
 
-        self._new_btn = _small_button("📄 Yeni", "Yeni oynatma listesi")
+        self._new_btn = _small_button(loc("playlist_new_btn"), loc("playlist_new_tip"))
         top_row.addWidget(self._new_btn)
 
-        self._open_btn = _small_button("📂 Aç", "Oynatma listesi aç")
+        self._open_btn = _small_button(loc("playlist_open_btn"), loc("playlist_open_tip"))
         top_row.addWidget(self._open_btn)
 
-        self._save_btn = _small_button("💾 Kaydet", "Oynatma listesini kaydet")
+        self._save_btn = _small_button(loc("playlist_save_btn"), loc("playlist_save_tip"))
         top_row.addWidget(self._save_btn)
 
         layout.addLayout(top_row)
@@ -426,7 +511,7 @@ class PlaylistPanel(QWidget):
         layout.addWidget(self._list_widget, stretch=1)
 
         # ── Item count ──
-        self._count_label = QLabel("0 dosya")
+        self._count_label = QLabel(loc("playlist_count").format(0))
         self._count_label.setStyleSheet("font-size: 11px; color: #6c7086;")
         self._count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._count_label)
@@ -435,10 +520,14 @@ class PlaylistPanel(QWidget):
         add_row = QHBoxLayout()
         add_row.setSpacing(4)
 
-        self._add_current_btn = _small_button("+ Mevcut", "Görüntülenen dosyayı ekle")
+        self._add_current_btn = _small_button(
+            loc("playlist_add_current_btn"), loc("playlist_add_current_tip")
+        )
         add_row.addWidget(self._add_current_btn)
 
-        self._add_files_btn = _small_button("+ Dosya", "Dosyalar seç ve ekle")
+        self._add_files_btn = _small_button(
+            loc("playlist_add_files_btn"), loc("playlist_add_files_tip")
+        )
         add_row.addWidget(self._add_files_btn)
 
         layout.addLayout(add_row)
@@ -446,21 +535,21 @@ class PlaylistPanel(QWidget):
         action_row = QHBoxLayout()
         action_row.setSpacing(4)
 
-        self._remove_btn = _small_button("✕", "Seçili dosyayı kaldır")
+        self._remove_btn = _small_button("✕", loc("playlist_remove_tip"))
         self._remove_btn.setFixedWidth(36)
         action_row.addWidget(self._remove_btn)
 
-        self._up_btn = _small_button("▲", "Yukarı taşı")
+        self._up_btn = _small_button("▲", loc("playlist_move_up_tip"))
         self._up_btn.setFixedWidth(36)
         action_row.addWidget(self._up_btn)
 
-        self._down_btn = _small_button("▼", "Aşağı taşı")
+        self._down_btn = _small_button("▼", loc("playlist_move_down_tip"))
         self._down_btn.setFixedWidth(36)
         action_row.addWidget(self._down_btn)
 
         action_row.addStretch()
 
-        self._clear_btn = _small_button("🗑 Temizle", "Listeyi temizle")
+        self._clear_btn = _small_button(loc("playlist_clear_btn"), loc("playlist_clear_tip"))
         action_row.addWidget(self._clear_btn)
 
         layout.addLayout(action_row)
@@ -470,19 +559,54 @@ class PlaylistPanel(QWidget):
         self._open_btn.clicked.connect(self._on_open)
         self._save_btn.clicked.connect(self._on_save)
         self._add_files_btn.clicked.connect(self._on_add_files)
-        self._add_current_btn.clicked.connect(self._on_add_current_request)
         self._remove_btn.clicked.connect(self._on_remove)
         self._up_btn.clicked.connect(self._on_move_up)
         self._down_btn.clicked.connect(self._on_move_down)
         self._clear_btn.clicked.connect(self._on_clear)
         self._list_widget.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._list_widget.model().rowsMoved.connect(self._on_rows_moved)
 
     # ── Public API ──────────────────────────────────────────────────────
+
+    def retranslate_ui(self) -> None:
+        """Update labels and tooltips when application language changes."""
+        self._title_label.setText(loc("playlist_title"))
+        if self._using_default_name:
+            self._manager.name = loc("playlist_default_name")
+            self._name_label.setText(self._manager.name)
+        self._new_btn.setText(loc("playlist_new_btn"))
+        self._new_btn.setToolTip(loc("playlist_new_tip"))
+        self._open_btn.setText(loc("playlist_open_btn"))
+        self._open_btn.setToolTip(loc("playlist_open_tip"))
+        self._save_btn.setText(loc("playlist_save_btn"))
+        self._save_btn.setToolTip(loc("playlist_save_tip"))
+        self._add_current_btn.setText(loc("playlist_add_current_btn"))
+        self._add_current_btn.setToolTip(loc("playlist_add_current_tip"))
+        self._add_files_btn.setText(loc("playlist_add_files_btn"))
+        self._add_files_btn.setToolTip(loc("playlist_add_files_tip"))
+        self._remove_btn.setToolTip(loc("playlist_remove_tip"))
+        self._up_btn.setToolTip(loc("playlist_move_up_tip"))
+        self._down_btn.setToolTip(loc("playlist_move_down_tip"))
+        self._clear_btn.setText(loc("playlist_clear_btn"))
+        self._clear_btn.setToolTip(loc("playlist_clear_tip"))
+        self._update_count_label()
 
     def add_current_file(self, path: Path) -> None:
         """Add a file to the playlist (called by MainWindow)."""
         self._manager.add_file(path)
         self._refresh_list()
+
+    def add_current_stream(self, url: str, title: str = "") -> None:
+        """Add a network stream URL to the playlist (called by MainWindow)."""
+        self._manager.add_entry(url, title=title)
+        self._refresh_list()
+
+    def remove_file(self, path: Path | str) -> bool:
+        """Remove entries matching the deleted path from the playlist and refresh."""
+        if self._manager.remove_matching(path):
+            self._refresh_list()
+            return True
+        return False
 
     def highlight_current(self, index: int) -> None:
         """Highlight the currently playing item."""
@@ -507,15 +631,17 @@ class PlaylistPanel(QWidget):
 
     def _on_new(self) -> None:
         self._manager.new()
+        self._using_default_name = True
         self._refresh_list()
-        self._name_label.setText("Yeni Liste")
+        self._name_label.setText(self._manager.name)
 
     def _on_open(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Oynatma Listesi Aç", "", PLAYLIST_FILTER
+            self, loc("playlist_open_dialog"), "", get_playlist_filter()
         )
         if path:
             if self._manager.load(Path(path)):
+                self._using_default_name = False
                 self._name_label.setText(self._manager.name)
                 self._refresh_list()
                 # Auto-play first file
@@ -523,38 +649,68 @@ class PlaylistPanel(QWidget):
                 if first:
                     self.highlight_current(0)
                     self.file_selected.emit(str(first))
+            else:
+                QMessageBox.warning(
+                    self,
+                    loc("error_title"),
+                    loc("playlist_load_failed").format(path),
+                )
 
     def _on_save(self) -> None:
         if self._manager.save_path:
-            self._manager.save(self._manager.save_path)
+            try:
+                self._manager.save(self._manager.save_path)
+            except OSError as e:
+                QMessageBox.warning(
+                    self,
+                    loc("error_title"),
+                    loc("playlist_save_failed").format(e),
+                )
         else:
             self._on_save_as()
 
     def _on_save_as(self) -> None:
+        desktop = Path.home() / "Desktop"
+        base_dir = desktop if desktop.is_dir() else Path.home()
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Oynatma Listesini Kaydet",
-            str(Path.home() / "Desktop" / f"{self._manager.name}.m3u8"),
-            PLAYLIST_FILTER,
+            loc("playlist_save_dialog"),
+            str(base_dir / f"{self._manager.name}.m3u8"),
+            get_playlist_filter(),
         )
         if path:
-            self._manager.name = Path(path).stem
-            self._name_label.setText(self._manager.name)
-            self._manager.save(Path(path))
+            try:
+                self._manager.name = Path(path).stem
+                self._using_default_name = False
+                self._name_label.setText(self._manager.name)
+                self._manager.save(Path(path))
+            except OSError as e:
+                QMessageBox.warning(
+                    self,
+                    loc("error_title"),
+                    loc("playlist_save_failed").format(e),
+                )
 
     def _on_add_files(self) -> None:
         file_filter = FileManager.get_file_filter()
         paths, _ = QFileDialog.getOpenFileNames(
-            self, "Dosyaları Ekle", "", file_filter
+            self, loc("playlist_add_files_dialog"), "", file_filter
         )
         if paths:
             self._manager.add_files([Path(p) for p in paths])
             self._refresh_list()
 
-    def _on_add_current_request(self) -> None:
-        """Emit a signal so MainWindow can provide the current file."""
-        # This is handled via a direct connection in MainWindow
-        pass  # Placeholder — MainWindow connects this button directly
+    def _on_rows_moved(self, *_args) -> None:
+        """Sync PlaylistManager order whenever items are reordered via drag-and-drop."""
+        reordered: list[Path | str] = []
+        for i in range(self._list_widget.count()):
+            item = self._list_widget.item(i)
+            if item is not None:
+                data = item.data(Qt.ItemDataRole.UserRole)
+                if data is not None:
+                    reordered.append(data)
+        if len(reordered) == self._manager.count:
+            self._manager.reorder(reordered)
 
     def _on_remove(self) -> None:
         row = self._list_widget.currentRow()
@@ -586,13 +742,20 @@ class PlaylistPanel(QWidget):
 
     # ── Refresh & M3U ───────────────────────────────────────────────────
 
-    def load_m3u(self, entries: list[tuple[str, str]], name: str = "M3U Listesi") -> None:
+    def load_m3u(self, entries: list[tuple[str, str]], name: str = "M3U") -> None:
         """Load parsed M3U items (title, url_or_path) and refresh list."""
         self._manager.new(name)
+        self._using_default_name = False
         for title, target in entries:
             self._manager.add_entry(target, title=title)
         self._name_label.setText(name)
         self._refresh_list()
+
+    def _update_count_label(self) -> None:
+        count = self._manager.count
+        self._count_label.setText(
+            loc("playlist_count_one") if count == 1 else loc("playlist_count").format(count)
+        )
 
     def _refresh_list(self) -> None:
         """Rebuild the QListWidget from the manager's file list."""
@@ -601,13 +764,11 @@ class PlaylistPanel(QWidget):
             icon = _file_icon(f)
             title = self._manager.get_title(f)
             item = QListWidgetItem(f"{icon}  {title}")
+            item.setData(Qt.ItemDataRole.UserRole, f)
             item.setToolTip(str(f))
             self._list_widget.addItem(item)
 
-        count = self._manager.count
-        self._count_label.setText(
-            f"{count} medya / kanal" if count != 1 else "1 medya / kanal"
-        )
+        self._update_count_label()
 
         if self._manager.current_index >= 0:
             self._list_widget.setCurrentRow(self._manager.current_index)

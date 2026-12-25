@@ -5,6 +5,7 @@ import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaType
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class SavedStream(
     val id: String,
@@ -22,6 +23,7 @@ data class SavedStream(
             mimeType = when {
                 url.startsWith("rtsp://", ignoreCase = true) -> "video/rtsp"
                 url.contains(".m3u8", ignoreCase = true) || url.contains(".m3u", ignoreCase = true) -> "application/x-mpegurl"
+                url.contains(".mpd", ignoreCase = true) -> "application/dash+xml"
                 else -> "video/mp4"
             },
             mediaType = MediaType.VIDEO,
@@ -50,16 +52,22 @@ object StreamManager {
         val jsonStr = prefs.getString(KEY_SAVED_STREAMS, null)
         val list = mutableListOf<SavedStream>()
 
-        if (!jsonStr.isNullOrEmpty()) {
+        if (jsonStr == null) {
+            // First launch only: seed default sample streams for immediate testing
+            list.addAll(getSampleStreams())
+            saveAllStreams(context, list)
+        } else if (jsonStr.isNotEmpty()) {
             try {
                 val array = JSONArray(jsonStr)
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
+                    val streamUrl = obj.optString("url", "").trim()
+                    if (streamUrl.isEmpty()) continue
                     list.add(
                         SavedStream(
-                            id = obj.optString("id", System.currentTimeMillis().toString()),
+                            id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() },
                             name = obj.optString("name", "Akış"),
-                            url = obj.optString("url", ""),
+                            url = streamUrl,
                             type = obj.optString("type", "AUTO"),
                             bufferMode = obj.optString("bufferMode", "BALANCED"),
                             dateAdded = obj.optLong("dateAdded", System.currentTimeMillis())
@@ -71,28 +79,25 @@ object StreamManager {
             }
         }
 
-        // If empty, add default sample streams for immediate testing
-        if (list.isEmpty()) {
-            list.addAll(getSampleStreams())
-            saveAllStreams(context, list)
-        }
-
         return list
     }
 
     fun saveStream(context: Context, name: String, url: String, type: String = "AUTO", bufferMode: String = "BALANCED"): SavedStream {
+        val cleanUrl = url.trim()
         val current = getSavedStreams(context).toMutableList()
         val newStream = SavedStream(
-            id = System.currentTimeMillis().toString(),
-            name = name.ifBlank { inferStreamName(url) },
-            url = url.trim(),
-            type = if (type == "AUTO") inferStreamType(url) else type,
+            id = UUID.randomUUID().toString(),
+            name = name.trim().ifBlank { inferStreamName(cleanUrl) },
+            url = cleanUrl,
+            type = if (type == "AUTO") inferStreamType(cleanUrl) else type,
             bufferMode = bufferMode
         )
-        // Avoid duplicate URLs
-        current.removeAll { it.url.equals(url.trim(), ignoreCase = true) }
-        current.add(0, newStream)
-        saveAllStreams(context, current)
+        if (cleanUrl.isNotEmpty()) {
+            // Avoid duplicate URLs
+            current.removeAll { it.url.equals(cleanUrl, ignoreCase = true) }
+            current.add(0, newStream)
+            saveAllStreams(context, current)
+        }
         return newStream
     }
 
@@ -120,22 +125,26 @@ object StreamManager {
     }
 
     fun inferStreamType(url: String): String {
+        val clean = url.trim()
         return when {
-            url.startsWith("rtsp://", ignoreCase = true) -> "RTSP"
-            url.contains(".m3u8", ignoreCase = true) -> "HLS (M3U8)"
-            url.contains(".m3u", ignoreCase = true) -> "IPTV (M3U)"
-            url.contains(".mpd", ignoreCase = true) -> "DASH"
+            clean.startsWith("rtsp://", ignoreCase = true) -> "RTSP"
+            clean.startsWith("rtmp://", ignoreCase = true) -> "RTMP"
+            clean.startsWith("udp://", ignoreCase = true) -> "UDP"
+            clean.contains(".m3u8", ignoreCase = true) -> "HLS (M3U8)"
+            clean.contains(".m3u", ignoreCase = true) -> "IPTV (M3U)"
+            clean.contains(".mpd", ignoreCase = true) -> "DASH"
             else -> "HTTP Canlı"
         }
     }
 
     fun inferStreamName(url: String): String {
+        val cleanUrl = url.trim()
         return when {
-            url.startsWith("rtsp://", ignoreCase = true) -> "RTSP Kamera Yayını"
-            url.contains(".m3u8", ignoreCase = true) -> "HLS Canlı Yayın"
-            url.contains(".m3u", ignoreCase = true) -> "IPTV Kanal Listesi"
+            cleanUrl.startsWith("rtsp://", ignoreCase = true) -> "RTSP Kamera Yayını"
+            cleanUrl.contains(".m3u8", ignoreCase = true) -> "HLS Canlı Yayın"
+            cleanUrl.contains(".m3u", ignoreCase = true) -> "IPTV Kanal Listesi"
             else -> {
-                val clean = url.substringAfterLast("/").substringBefore("?")
+                val clean = cleanUrl.substringAfterLast("/").substringBefore("?")
                 if (clean.isNotBlank()) clean else "Canlı Akış"
             }
         }

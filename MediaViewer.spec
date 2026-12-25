@@ -6,11 +6,12 @@ from PyInstaller.utils.hooks import collect_all
 sys.path.insert(0, str(Path('.').resolve()))
 from app import __version__
 
-all_datas = [('assets', 'assets')]
+all_datas = [('assets/icon.ico', 'assets'), ('assets/icon.png', 'assets')]
 all_binaries = []
 all_hiddenimports = [
     'PySide6.QtMultimedia',
     'PySide6.QtMultimediaWidgets',
+    'PySide6.QtSvg',
     'numpy',
     'cv2',
     'PIL',
@@ -20,7 +21,7 @@ all_hiddenimports = [
     'send2trash',
 ]
 
-for pkg in ('pillow_jxl', 'pillow_heif', 'rawpy'):
+for pkg in ('pillow_jxl', 'pillow_heif', 'rawpy', 'imageio_ffmpeg'):
     try:
         d, b, h = collect_all(pkg)
         all_datas += d

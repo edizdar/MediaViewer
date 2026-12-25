@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 sealed class DeleteRequestResult {
     object Success : DeleteRequestResult()
@@ -45,6 +46,127 @@ sealed class BatchDeleteResult {
 }
 
 class MediaRepository {
+
+    companion object {
+        private val NETWORK_SCHEMES = setOf("http", "https", "rtsp", "rtmp", "udp")
+
+        private val KNOWN_MIME_TYPES = mapOf(
+            "jpg" to "image/jpeg",
+            "jpeg" to "image/jpeg",
+            "png" to "image/png",
+            "apng" to "image/apng",
+            "webp" to "image/webp",
+            "gif" to "image/gif",
+            "bmp" to "image/bmp",
+            "heic" to "image/heic",
+            "heif" to "image/heif",
+            "avif" to "image/avif",
+            "jxl" to "image/jxl",
+            "tif" to "image/tiff",
+            "tiff" to "image/tiff",
+            "svg" to "image/svg+xml",
+            "ico" to "image/x-icon",
+            "dng" to "image/x-adobe-dng",
+            "mp4" to "video/mp4",
+            "m4v" to "video/mp4",
+            "mkv" to "video/x-matroska",
+            "webm" to "video/webm",
+            "avi" to "video/x-msvideo",
+            "mov" to "video/quicktime",
+            "3gp" to "video/3gpp",
+            "3gpp" to "video/3gpp",
+            "3g2" to "video/3gpp2",
+            "3gpp2" to "video/3gpp2",
+            "ogv" to "video/ogg",
+            "ogm" to "video/ogg",
+            "ts" to "video/mp2t",
+            "m3u" to "application/x-mpegurl",
+            "m3u8" to "application/x-mpegurl",
+            "mpd" to "application/dash+xml",
+            "mp3" to "audio/mpeg",
+            "m4a" to "audio/mp4",
+            "m4b" to "audio/mp4",
+            "aac" to "audio/aac",
+            "ogg" to "audio/ogg",
+            "oga" to "audio/ogg",
+            "opus" to "audio/opus",
+            "flac" to "audio/flac",
+            "wav" to "audio/wav",
+            "wma" to "audio/x-ms-wma",
+            "amr" to "audio/amr",
+            "ac3" to "audio/ac3",
+            "eac3" to "audio/eac3",
+            "dts" to "audio/vnd.dts",
+            "mka" to "audio/x-matroska",
+            "ape" to "audio/x-ape"
+        )
+
+        internal fun isNetworkScheme(scheme: String?): Boolean {
+            return scheme != null && scheme.lowercase(Locale.ROOT) in NETWORK_SCHEMES
+        }
+
+        internal fun sanitizeRelativeDir(targetRelativeDir: String): String {
+            val cleaned = targetRelativeDir
+                .replace('\\', '/')
+                .split('/')
+                .map { seg ->
+                    seg.trim().replace(Regex("[:*?\"<>|\\u0000]"), "_")
+                }
+                .filter { it.isNotEmpty() && it != "." && it != ".." && !it.contains("..") }
+                .joinToString("/")
+            return cleaned.ifEmpty { "Download/MediaViewer" }
+        }
+
+        internal fun sanitizeFileName(rawName: String): String {
+            val lastSeg = rawName.replace('\\', '/').substringAfterLast('/').trim()
+            val cleaned = lastSeg
+                .replace("..", "")
+                .replace(Regex("[:*?\"<>|\\u0000]"), "_")
+                .trim()
+                .trim('.')
+            return cleaned.ifEmpty { "media" }
+        }
+
+        internal fun inferMimeTypeFromName(name: String, defaultMime: String = "application/octet-stream"): String {
+            val cleanName = name.substringBefore('?').substringBefore('#')
+            val dotIdx = cleanName.lastIndexOf('.')
+            if (dotIdx in 0 until cleanName.length - 1) {
+                val ext = cleanName.substring(dotIdx + 1).lowercase(Locale.ROOT)
+                KNOWN_MIME_TYPES[ext]?.let { return it }
+                try {
+                    val mapped = MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext)
+                    if (!mapped.isNullOrBlank()) return mapped
+                } catch (_: Throwable) {}
+            }
+            return defaultMime
+        }
+
+        internal fun resolveScopedRelativePath(relDir: String, mediaType: MediaType): Pair<String, String> {
+            val safe = sanitizeRelativeDir(relDir)
+            val firstSeg = safe.substringBefore('/')
+            val rest = if (safe.contains('/')) "/${safe.substringAfter('/')}" else ""
+            return when {
+                firstSeg.equals("Download", ignoreCase = true) ->
+                    "DOWNLOADS" to "Download$rest"
+                mediaType == MediaType.IMAGE && firstSeg.equals("Pictures", ignoreCase = true) ->
+                    "IMAGES" to "Pictures$rest"
+                mediaType == MediaType.IMAGE && firstSeg.equals("DCIM", ignoreCase = true) ->
+                    "IMAGES" to "DCIM$rest"
+                mediaType == MediaType.VIDEO && firstSeg.equals("Movies", ignoreCase = true) ->
+                    "VIDEOS" to "Movies$rest"
+                mediaType == MediaType.VIDEO && firstSeg.equals("DCIM", ignoreCase = true) ->
+                    "VIDEOS" to "DCIM$rest"
+                mediaType == MediaType.VIDEO && firstSeg.equals("Pictures", ignoreCase = true) ->
+                    "VIDEOS" to "Pictures$rest"
+                mediaType == MediaType.AUDIO && firstSeg.equals("Music", ignoreCase = true) ->
+                    "AUDIO" to "Music$rest"
+                else -> {
+                    val sub = safe.substringAfterLast('/').ifEmpty { "MediaViewer" }
+                    "DOWNLOADS" to "Download/$sub"
+                }
+            }
+        }
+    }
 
     suspend fun queryAllMedia(context: Context, filter: MediaTypeFilter): List<MediaItem> = withContext(Dispatchers.IO) {
         val items = mutableListOf<MediaItem>()
@@ -202,8 +324,12 @@ class MediaRepository {
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                     val name = cursor.getString(nameCol) ?: "Fotoğraf_$id"
-                    val mime = cursor.getString(mimeCol) ?: "image/jpeg"
+                    val rawMime = cursor.getString(mimeCol)
+                    val mime = if (rawMime.isNullOrBlank() || rawMime == "application/octet-stream") {
+                        inferMimeTypeFromName(name, "image/jpeg")
+                    } else rawMime
                     val size = cursor.getLong(sizeCol)
+                    if (size <= 0L) continue
                     val date = cursor.getLong(dateCol)
                     val width = if (widthCol != -1) cursor.getInt(widthCol) else 0
                     val height = if (heightCol != -1) cursor.getInt(heightCol) else 0
@@ -294,7 +420,10 @@ class MediaRepository {
                     if ((pathKey != null && seenKeys.contains(pathKey)) || seenKeys.contains(metaKey)) continue
                     if (pathKey != null) seenKeys.add(pathKey)
                     seenKeys.add(metaKey)
-                    val mime = (if (mimeCol != -1) cursor.getString(mimeCol) else null) ?: defaultMime
+                    val rawMime = if (mimeCol != -1) cursor.getString(mimeCol) else null
+                    val mime = if (rawMime.isNullOrBlank() || rawMime == "application/octet-stream") {
+                        inferMimeTypeFromName(name, defaultMime)
+                    } else rawMime
                     val contentUri = ContentUris.withAppendedId(filesUri, id)
                     extras.add(
                         MediaItem(
@@ -350,8 +479,12 @@ class MediaRepository {
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                     val name = cursor.getString(nameCol) ?: "Video_$id"
-                    val mime = cursor.getString(mimeCol) ?: "video/mp4"
+                    val rawMime = cursor.getString(mimeCol)
+                    val mime = if (rawMime.isNullOrBlank() || rawMime == "application/octet-stream") {
+                        inferMimeTypeFromName(name, "video/mp4")
+                    } else rawMime
                     val size = cursor.getLong(sizeCol)
+                    if (size <= 0L) continue
                     val date = cursor.getLong(dateCol)
                     val duration = if (durationCol != -1) cursor.getLong(durationCol) else 0L
                     val width = if (widthCol != -1) cursor.getInt(widthCol) else 0
@@ -455,53 +588,86 @@ class MediaRepository {
         } catch (e: Exception) {
             e.printStackTrace()
         }
+
+        // Supplement with MediaStore.Files for audio formats sometimes omitted from Audio table (OPUS, OGG, M4A, MKA, AC3, DTS, FLAC, APE)
+        val seenKeys = mutableSetOf<String>()
+        result.forEach { item ->
+            item.path?.lowercase()?.let { seenKeys.add(it) }
+            seenKeys.add("${item.name.lowercase()}|${item.size}|${item.dateModified}")
+        }
+        result.addAll(
+            queryFilesByExtensions(
+                context = context,
+                extensions = listOf("%.opus", "%.oga", "%.ogg", "%.m4a", "%.mka", "%.ac3", "%.eac3", "%.dts", "%.flac", "%.ape"),
+                mediaType = MediaType.AUDIO,
+                defaultMime = "audio/mpeg",
+                seenKeys = seenKeys
+            )
+        )
         return result
     }
 
     suspend fun resolveUri(context: Context, uri: Uri): MediaItem = withContext(Dispatchers.IO) {
-        var name = uri.lastPathSegment ?: "Bilinmeyen Dosya"
+        val defaultUnknown = if (Locale.getDefault().language == "tr") "Bilinmeyen Dosya" else "Unknown File"
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: defaultUnknown
         var size = 0L
-        var mimeType = context.contentResolver.getType(uri)
+        var dateModified = System.currentTimeMillis() / 1000L
+        var mimeType = try {
+            context.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        }
 
         // Try querying OpenableColumns for display name and size
-        try {
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (cursor.moveToFirst()) {
-                    if (nameIndex != -1 && !cursor.isNull(nameIndex)) {
-                        name = cursor.getString(nameIndex)
-                    }
-                    if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
-                        size = cursor.getLong(sizeIndex)
+        if (!isNetworkScheme(uri.scheme)) {
+            try {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (cursor.moveToFirst()) {
+                        if (nameIndex != -1 && !cursor.isNull(nameIndex)) {
+                            cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        }
+                        if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
+                            size = cursor.getLong(sizeIndex)
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+
+            if (uri.scheme == "file" && !uri.path.isNullOrEmpty()) {
+                try {
+                    val f = File(uri.path!!)
+                    if (f.exists()) {
+                        if (size <= 0L) size = f.length()
+                        val mod = f.lastModified() / 1000L
+                        if (mod > 0L) dateModified = mod
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
-        // Infer MIME if not found
-        if (mimeType == null) {
-            val extension = MimeTypeMap.getFileExtensionFromUrl(name)
-            if (!extension.isNullOrEmpty()) {
-                mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase())
-            }
+        // Infer MIME if missing or generic octet-stream (supports Unicode/spaces and modern formats)
+        if (mimeType.isNullOrBlank() || mimeType == "application/octet-stream") {
+            mimeType = inferMimeTypeFromName(name, mimeType ?: "application/octet-stream")
         }
-        mimeType = mimeType ?: "application/octet-stream"
 
+        val resolvedMime = mimeType
         val mediaType = when {
-            mimeType.startsWith("image/") -> MediaType.IMAGE
-            mimeType.startsWith("video/") -> MediaType.VIDEO
-            mimeType.startsWith("audio/") -> MediaType.AUDIO
+            resolvedMime.startsWith("image/") -> MediaType.IMAGE
+            resolvedMime.startsWith("video/") -> MediaType.VIDEO
+            resolvedMime.startsWith("audio/") || resolvedMime == "application/ogg" -> MediaType.AUDIO
+            resolvedMime == "application/x-mpegurl" || resolvedMime == "application/vnd.apple.mpegurl" || resolvedMime == "application/dash+xml" -> MediaType.VIDEO
             else -> {
-                val ext = name.substringAfterLast('.', "").lowercase()
+                val ext = name.substringBefore('?').substringAfterLast('.', "").lowercase(Locale.ROOT)
                 when (ext) {
                     "jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "heic", "heif", "avif",
                     "jxl", "tif", "tiff", "svg", "ico", "jp2", "dng", "raw" -> MediaType.IMAGE
                     "mp4", "mkv", "avi", "mov", "3gp", "3g2", "3gpp", "3gpp2", "webm", "flv",
                     "ts", "mts", "m2ts", "m4v", "wmv", "ogv", "ogm", "mpg", "mpeg", "vob",
-                    "asf", "rm", "rmvb", "m3u8", "m3u" -> MediaType.VIDEO
+                    "asf", "rm", "rmvb", "m3u8", "m3u", "mpd" -> MediaType.VIDEO
                     "mp3", "wav", "flac", "m4a", "m4b", "m4r", "aac", "ogg", "oga", "wma",
                     "opus", "alac", "aiff", "aif", "amr", "ac3", "eac3", "dts", "ape",
                     "mid", "midi", "mka", "3ga" -> MediaType.AUDIO
@@ -514,8 +680,8 @@ class MediaRepository {
         var width = 0
         var height = 0
 
-        // Attempt to extract metadata via MediaMetadataRetriever if video or audio
-        if (mediaType == MediaType.VIDEO || mediaType == MediaType.AUDIO) {
+        // Attempt to extract metadata via MediaMetadataRetriever for local video/audio only (never block on network streams)
+        if (!isNetworkScheme(uri.scheme) && (mediaType == MediaType.VIDEO || mediaType == MediaType.AUDIO)) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)
@@ -530,7 +696,7 @@ class MediaRepository {
                     height = hStr?.toIntOrNull() ?: 0
                 }
             } catch (_: Exception) {
-                // Ignore if retriever fails on stream
+                // Ignore if retriever fails on stream/unsupported file
             } finally {
                 try {
                     retriever.release()
@@ -542,43 +708,53 @@ class MediaRepository {
             id = System.currentTimeMillis(),
             uriString = uri.toString(),
             name = name,
-            mimeType = mimeType,
+            mimeType = resolvedMime,
             mediaType = mediaType,
             size = size,
-            dateModified = System.currentTimeMillis() / 1000,
+            dateModified = dateModified,
             durationMs = durationMs,
             width = width,
             height = height,
-            path = uri.path
+            path = if (uri.scheme == "file") uri.path else null
         )
     }
 
     suspend fun getSiblings(context: Context, item: MediaItem): List<MediaItem> = withContext(Dispatchers.IO) {
-        val uri = item.uri
-        val scheme = uri.scheme
-        if (scheme == "content") {
+        if (isNetworkScheme(item.uri.scheme)) return@withContext listOf(item)
+        val lookupUri = findCanonicalMediaStoreUri(context, item) ?: item.uri
+        if (lookupUri.scheme == "content") {
             try {
                 // Check if this content URI belongs to MediaStore
-                val host = uri.host
-                if (host == "media" || uri.toString().contains("media/external")) {
+                val host = lookupUri.host
+                if (host == MediaStore.AUTHORITY || lookupUri.toString().contains("media/external")) {
                     var bucketId: String? = null
                     val projection = arrayOf(MediaStore.MediaColumns.BUCKET_ID)
-                    context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                    context.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) {
                             val bucketIndex = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
                             if (bucketIndex != -1) bucketId = cursor.getString(bucketIndex)
                         }
                     }
 
-                    if (!bucketId.isNullOrEmpty()) {
+                    val resolvedBucketId = bucketId
+                    if (!resolvedBucketId.isNullOrEmpty()) {
                         val siblings = mutableListOf<MediaItem>()
-                        // Query images in bucket
-                        queryBucket(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, bucketId, MediaType.IMAGE, siblings)
-                        // Query videos in bucket
-                        queryBucket(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, bucketId, MediaType.VIDEO, siblings)
+                        if (item.mediaType == MediaType.AUDIO) {
+                            queryBucket(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, resolvedBucketId, MediaType.AUDIO, siblings)
+                        } else {
+                            // Query images in bucket
+                            queryBucket(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, resolvedBucketId, MediaType.IMAGE, siblings)
+                            // Query videos in bucket
+                            queryBucket(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, resolvedBucketId, MediaType.VIDEO, siblings)
+                        }
                         if (siblings.isNotEmpty()) {
                             siblings.sortByDescending { it.dateModified }
-                            return@withContext siblings
+                            val containsTarget = siblings.any {
+                                it.uriString == item.uriString || it.uriString == lookupUri.toString()
+                            }
+                            if (containsTarget) {
+                                return@withContext siblings
+                            }
                         }
                     }
                 }
@@ -586,7 +762,7 @@ class MediaRepository {
                 e.printStackTrace()
             }
         }
-        // Fallback: just return the single item
+        // Fallback: just return the single item so viewer always opens the exact target file
         listOf(item)
     }
 
@@ -597,17 +773,44 @@ class MediaRepository {
         mediaType: MediaType,
         targetList: MutableList<MediaItem>
     ) {
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.SIZE,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.WIDTH,
-            MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.DATA
-        )
-        val selection = "${MediaStore.MediaColumns.BUCKET_ID} = ?"
+        val durationColumn = when (mediaType) {
+            MediaType.VIDEO -> MediaStore.Video.Media.DURATION
+            MediaType.AUDIO -> MediaStore.Audio.Media.DURATION
+            MediaType.IMAGE -> null
+        }
+        val projection = when (mediaType) {
+            MediaType.IMAGE -> arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.DATA
+            )
+            MediaType.VIDEO -> arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.MediaColumns.WIDTH,
+                MediaStore.MediaColumns.HEIGHT,
+                MediaStore.MediaColumns.DATA
+            )
+            MediaType.AUDIO -> arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.MediaColumns.DATA
+            )
+        }
+        val selection = "${MediaStore.MediaColumns.BUCKET_ID} = ? AND ${MediaStore.MediaColumns.SIZE} > 0"
         val selectionArgs = arrayOf(bucketId)
 
         try {
@@ -623,6 +826,7 @@ class MediaRepository {
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                val durationCol = if (durationColumn != null) cursor.getColumnIndex(durationColumn) else -1
                 val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
                 val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
@@ -634,6 +838,7 @@ class MediaRepository {
                     val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
                     val size = cursor.getLong(sizeCol)
                     val date = cursor.getLong(dateCol)
+                    val duration = if (durationCol != -1) cursor.getLong(durationCol) else 0L
                     val width = if (widthCol != -1) cursor.getInt(widthCol) else 0
                     val height = if (heightCol != -1) cursor.getInt(heightCol) else 0
                     val path = if (dataCol != -1) cursor.getString(dataCol) else null
@@ -647,6 +852,7 @@ class MediaRepository {
                             mediaType = mediaType,
                             size = size,
                             dateModified = date,
+                            durationMs = duration,
                             width = width,
                             height = height,
                             path = path
@@ -659,18 +865,54 @@ class MediaRepository {
         }
     }
 
+    private fun upgradeFilesUriIfTypedMedia(context: Context, filesUri: Uri, id: Long): Uri {
+        return try {
+            context.contentResolver.query(
+                filesUri,
+                arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val mtCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    if (mtCol != -1) {
+                        when (cursor.getInt(mtCol)) {
+                            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ->
+                                return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
+                                return ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                            MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO ->
+                                return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                        }
+                    }
+                }
+            }
+            filesUri
+        } catch (_: Exception) {
+            filesUri
+        }
+    }
+
     /**
      * Resolves the canonical MediaStore content URI (with numeric _ID) for a given MediaItem,
      * regardless of whether it came from a direct query, SAF Document URI, file:// URI, or file path.
      */
     fun findCanonicalMediaStoreUri(context: Context, item: MediaItem): Uri? {
         val uri = item.uri
+        if (isNetworkScheme(uri.scheme)) return null
 
         // 1. If it's already a MediaStore URI with a valid numeric ID at the end
         if (uri.authority == MediaStore.AUTHORITY) {
             try {
                 val id = ContentUris.parseId(uri)
-                if (id > 0) return uri
+                if (id > 0) {
+                    return if (uri.path?.contains("/file/") == true) {
+                        upgradeFilesUriIfTypedMedia(context, uri, id)
+                    } else {
+                        uri
+                    }
+                }
             } catch (_: Exception) {}
         }
 
@@ -690,25 +932,20 @@ class MediaRepository {
                             "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                             else -> MediaStore.Files.getContentUri("external")
                         }
-                        return ContentUris.withAppendedId(baseUri, id)
+                        val resolved = ContentUris.withAppendedId(baseUri, id)
+                        return if (baseUri == MediaStore.Files.getContentUri("external")) {
+                            upgradeFilesUriIfTypedMedia(context, resolved, id)
+                        } else {
+                            resolved
+                        }
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        // 3. If item has a valid numeric MediaStore ID (< 1 trillion to exclude System.currentTimeMillis() fallback IDs)
-        if (item.id > 0 && item.id < 1_000_000_000_000L) {
-            val baseUri = when (item.mediaType) {
-                MediaType.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                MediaType.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                MediaType.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            }
-            return ContentUris.withAppendedId(baseUri, item.id)
-        }
-
-        // 4. Query MediaStore by absolute file path
+        // 3. Query MediaStore by absolute file path (never trust synthetic item.id hashes on non-MediaStore URIs)
         val path = item.path ?: if (uri.scheme == "file") uri.path else null
-        if (!path.isNullOrEmpty()) {
+        if (!path.isNullOrEmpty() && path.startsWith("/")) {
             try {
                 val baseUri = when (item.mediaType) {
                     MediaType.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -729,8 +966,9 @@ class MediaRepository {
                 }
 
                 // Also query generic Files table
+                val filesBase = MediaStore.Files.getContentUri("external")
                 context.contentResolver.query(
-                    MediaStore.Files.getContentUri("external"),
+                    filesBase,
                     arrayOf(MediaStore.Files.FileColumns._ID),
                     "${MediaStore.Files.FileColumns.DATA} = ?",
                     arrayOf(path),
@@ -738,30 +976,24 @@ class MediaRepository {
                 )?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID))
-                        if (id > 0) return ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id)
+                        if (id > 0) {
+                            return upgradeFilesUriIfTypedMedia(context, ContentUris.withAppendedId(filesBase, id), id)
+                        }
                     }
                 }
             } catch (_: Exception) {}
         }
 
-        // 5. Query MediaStore by Display Name and Size
-        if (item.name.isNotEmpty()) {
+        // 4. Query MediaStore by Display Name and Size (only when size > 0 and match is unambiguous)
+        if (item.name.isNotEmpty() && item.size > 0L) {
             try {
                 val baseUri = when (item.mediaType) {
                     MediaType.IMAGE -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                     MediaType.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                     MediaType.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 }
-                val selection = if (item.size > 0) {
-                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?"
-                } else {
-                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
-                }
-                val selectionArgs = if (item.size > 0) {
-                    arrayOf(item.name, item.size.toString())
-                } else {
-                    arrayOf(item.name)
-                }
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.SIZE} = ?"
+                val selectionArgs = arrayOf(item.name, item.size.toString())
                 context.contentResolver.query(
                     baseUri,
                     arrayOf(MediaStore.MediaColumns._ID),
@@ -769,7 +1001,7 @@ class MediaRepository {
                     selectionArgs,
                     null
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
+                    if (cursor.count == 1 && cursor.moveToFirst()) {
                         val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
                         if (id > 0) return ContentUris.withAppendedId(baseUri, id)
                     }
@@ -781,6 +1013,8 @@ class MediaRepository {
     }
 
     suspend fun deleteItem(context: Context, item: MediaItem): DeleteRequestResult = withContext(Dispatchers.IO) {
+        if (isNetworkScheme(item.uri.scheme)) return@withContext DeleteRequestResult.Failed
+
         // Step 1: Direct File deletion if URI is file:// or path exists in writable app storage
         val directPath = if (item.uri.scheme == "file") item.uri.path else item.path
         if (!directPath.isNullOrEmpty()) {
@@ -788,10 +1022,14 @@ class MediaRepository {
                 val f = File(directPath)
                 if (f.exists() && f.delete()) {
                     // File successfully deleted, clean up MediaStore index if any
+                    var mediaStoreCleaned = false
                     findCanonicalMediaStoreUri(context, item)?.let { msUri ->
                         try {
-                            context.contentResolver.delete(msUri, null, null)
+                            mediaStoreCleaned = context.contentResolver.delete(msUri, null, null) > 0
                         } catch (_: Exception) {}
+                    }
+                    if (!mediaStoreCleaned) {
+                        MediaScannerConnection.scanFile(context.applicationContext, arrayOf(directPath), null, null)
                     }
                     return@withContext DeleteRequestResult.Success
                 }
@@ -813,9 +1051,9 @@ class MediaRepository {
                 val rows = context.contentResolver.delete(targetUri, null, null)
                 if (rows > 0) return@withContext DeleteRequestResult.Success
             } catch (_: Exception) {}
-            if (canonicalUri != null && canonicalUri != item.uri) {
+            if (targetUri != item.uri) {
                 try {
-                    val rows = context.contentResolver.delete(canonicalUri, null, null)
+                    val rows = context.contentResolver.delete(item.uri, null, null)
                     if (rows > 0) return@withContext DeleteRequestResult.Success
                 } catch (_: Exception) {}
             }
@@ -889,6 +1127,8 @@ class MediaRepository {
     }
 
     suspend fun directDelete(context: Context, item: MediaItem): Boolean = withContext(Dispatchers.IO) {
+        if (isNetworkScheme(item.uri.scheme)) return@withContext false
+
         val canonicalUri = findCanonicalMediaStoreUri(context, item) ?: item.uri
         try {
             val rows = context.contentResolver.delete(canonicalUri, null, null)
@@ -908,9 +1148,10 @@ class MediaRepository {
 
         val directPath = if (item.uri.scheme == "file") item.uri.path else item.path
         if (!directPath.isNullOrEmpty()) {
-            val f = File(directPath)
-            if (f.exists() && f.delete()) return@withContext true
-            if (!f.exists()) return@withContext true
+            try {
+                val f = File(directPath)
+                if (f.exists() && f.delete()) return@withContext true
+            } catch (_: Exception) {}
         }
 
         false
@@ -957,7 +1198,7 @@ class MediaRepository {
         items: List<MediaItem>,
         targetRelativeDir: String
     ): BatchCopyResult = withContext(Dispatchers.IO) {
-        val relDir = targetRelativeDir.trim().trim('/').ifEmpty { "Download/MediaViewer" }
+        val relDir = sanitizeRelativeDir(targetRelativeDir)
         val copied = mutableListOf<MediaItem>()
         val failed = mutableListOf<MediaItem>()
         val buffer = ByteArray(64 * 1024)
@@ -965,6 +1206,11 @@ class MediaRepository {
         for (item in items) {
             var success = false
             try {
+                if (isNetworkScheme(item.uri.scheme)) {
+                    failed.add(item)
+                    continue
+                }
+                val safeName = sanitizeFileName(item.name)
                 val inputStream = try {
                     context.contentResolver.openInputStream(item.uri)
                 } catch (_: Exception) {
@@ -980,33 +1226,31 @@ class MediaRepository {
 
                 inputStream.use { input ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val (collection, finalRelDir) = when {
-                            relDir.startsWith("Download", ignoreCase = true) ->
-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI to relDir
-                            item.mediaType == MediaType.IMAGE &&
-                                (relDir.startsWith("Pictures", ignoreCase = true) || relDir.startsWith("DCIM", ignoreCase = true)) ->
-                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI to relDir
-                            item.mediaType == MediaType.VIDEO &&
-                                (relDir.startsWith("Movies", ignoreCase = true) ||
-                                    relDir.startsWith("DCIM", ignoreCase = true) ||
-                                    relDir.startsWith("Pictures", ignoreCase = true)) ->
-                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI to relDir
-                            item.mediaType == MediaType.AUDIO &&
-                                relDir.startsWith("Music", ignoreCase = true) ->
-                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to relDir
-                            else -> {
-                                val sub = relDir.substringAfterLast('/')
-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI to "Download/$sub"
-                            }
+                        val (collectionKey, finalRelDir) = resolveScopedRelativePath(relDir, item.mediaType)
+                        val collection = when (collectionKey) {
+                            "IMAGES" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            "VIDEOS" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            "AUDIO" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                            else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
                         }
+                        val resolvedMime = item.mimeType.ifBlank { inferMimeTypeFromName(safeName) }
 
                         val values = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
-                            put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType.ifBlank { "application/octet-stream" })
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
                             put(MediaStore.MediaColumns.RELATIVE_PATH, finalRelDir)
                             put(MediaStore.MediaColumns.IS_PENDING, 1)
                         }
-                        val destUri = context.contentResolver.insert(collection, values)
+                        val destUri = try {
+                            context.contentResolver.insert(collection, values)
+                        } catch (_: IllegalArgumentException) {
+                            // Some formats (e.g. JXL/SVG/octet-stream) are rejected by typed media collections on API 29-33
+                            if (collection != MediaStore.Downloads.EXTERNAL_CONTENT_URI) {
+                                val sub = finalRelDir.substringAfterLast('/').ifEmpty { "MediaViewer" }
+                                values.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$sub")
+                                context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            } else null
+                        }
                         if (destUri != null) {
                             try {
                                 context.contentResolver.openOutputStream(destUri)?.use { out ->
@@ -1030,32 +1274,42 @@ class MediaRepository {
                             }
                         }
                     } else {
-                        val destDir = File(Environment.getExternalStorageDirectory(), relDir).apply { mkdirs() }
-                        val rawFile = File(item.name)
+                        val extRoot = Environment.getExternalStorageDirectory().canonicalFile
+                        val destDir = File(extRoot, relDir).canonicalFile
+                        if (!destDir.path.startsWith(extRoot.path + File.separator) && destDir != extRoot) {
+                            throw SecurityException("Destination path escapes external storage")
+                        }
+                        destDir.mkdirs()
+                        val rawFile = File(safeName)
                         val baseName = rawFile.nameWithoutExtension.ifBlank { "media" }
                         val ext = rawFile.extension
-                        var destFile = File(destDir, item.name)
+                        var destFile = File(destDir, safeName)
                         var counter = 1
                         while (destFile.exists()) {
                             val candidate = if (ext.isNotEmpty()) "${baseName}_$counter.$ext" else "${baseName}_$counter"
                             destFile = File(destDir, candidate)
                             counter++
                         }
-                        FileOutputStream(destFile).use { out ->
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                out.write(buffer, 0, read)
+                        try {
+                            FileOutputStream(destFile).use { out ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    out.write(buffer, 0, read)
+                                }
+                                out.flush()
                             }
-                            out.flush()
+                            MediaScannerConnection.scanFile(
+                                context.applicationContext,
+                                arrayOf(destFile.absolutePath),
+                                arrayOf(item.mimeType),
+                                null
+                            )
+                            success = true
+                        } catch (e: Exception) {
+                            if (destFile.exists()) destFile.delete()
+                            throw e
                         }
-                        MediaScannerConnection.scanFile(
-                            context,
-                            arrayOf(destFile.absolutePath),
-                            arrayOf(item.mimeType),
-                            null
-                        )
-                        success = true
                     }
                 }
             } catch (e: Exception) {
@@ -1075,6 +1329,7 @@ class MediaRepository {
         val remaining = mutableListOf<MediaItem>()
 
         for (item in items) {
+            if (isNetworkScheme(item.uri.scheme)) continue
             var itemDeleted = false
 
             val directPath = if (item.uri.scheme == "file") item.uri.path else item.path
@@ -1082,10 +1337,14 @@ class MediaRepository {
                 try {
                     val f = File(directPath)
                     if (f.exists() && f.delete()) {
+                        var mediaStoreCleaned = false
                         findCanonicalMediaStoreUri(context, item)?.let { msUri ->
                             try {
-                                context.contentResolver.delete(msUri, null, null)
+                                mediaStoreCleaned = context.contentResolver.delete(msUri, null, null) > 0
                             } catch (_: Exception) {}
+                        }
+                        if (!mediaStoreCleaned) {
+                            MediaScannerConnection.scanFile(context.applicationContext, arrayOf(directPath), null, null)
                         }
                         itemDeleted = true
                     }
@@ -1098,9 +1357,9 @@ class MediaRepository {
                 try {
                     if (context.contentResolver.delete(targetUri, null, null) > 0) itemDeleted = true
                 } catch (_: Exception) {}
-                if (!itemDeleted && canonicalUri != null && canonicalUri != item.uri) {
+                if (!itemDeleted && targetUri != item.uri) {
                     try {
-                        if (context.contentResolver.delete(canonicalUri, null, null) > 0) itemDeleted = true
+                        if (context.contentResolver.delete(item.uri, null, null) > 0) itemDeleted = true
                     } catch (_: Exception) {}
                 }
             }
@@ -1119,6 +1378,14 @@ class MediaRepository {
                         // Needs user consent on Android 10+
                     } catch (_: Exception) {}
                 }
+            }
+
+            if (!itemDeleted && DocumentsContract.isDocumentUri(context, item.uri)) {
+                try {
+                    if (DocumentsContract.deleteDocument(context.contentResolver, item.uri)) {
+                        itemDeleted = true
+                    }
+                } catch (_: Exception) {}
             }
 
             if (itemDeleted) deleted.add(item) else remaining.add(item)
@@ -1146,6 +1413,24 @@ class MediaRepository {
                         alreadyDeleted = deleted,
                         consentItems = consentItems
                     )
+                } catch (_: IllegalArgumentException) {
+                    // Mixed batch may include non-media MediaStore.Files URIs rejected by createDeleteRequest; retry with typed media URIs only
+                    val typedPairs = consentItems.zip(uris).filter { (_, u) ->
+                        val p = u.path ?: ""
+                        p.contains("/images/") || p.contains("/video/") || p.contains("/audio/")
+                    }
+                    if (typedPairs.isNotEmpty()) {
+                        try {
+                            val pi = MediaStore.createDeleteRequest(context.contentResolver, typedPairs.map { it.second })
+                            return@withContext BatchDeleteResult.NeedsUserConsent(
+                                intentSender = pi.intentSender,
+                                alreadyDeleted = deleted,
+                                consentItems = typedPairs.map { it.first }
+                            )
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
+                    }
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }

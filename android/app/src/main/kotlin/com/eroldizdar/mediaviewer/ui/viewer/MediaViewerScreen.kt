@@ -1,8 +1,8 @@
 package com.eroldizdar.mediaviewer.ui.viewer
 
 import android.content.Intent
-import android.os.Build
-import android.provider.MediaStore
+import android.graphics.Bitmap
+import android.view.KeyEvent as AndroidKeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -12,13 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +20,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,11 +27,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Bookmark
@@ -47,21 +42,19 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import com.eroldizdar.mediaviewer.data.StreamManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +73,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -89,8 +91,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.eroldizdar.mediaviewer.R
+import com.eroldizdar.mediaviewer.data.StreamManager
 import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaType
+import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import com.eroldizdar.mediaviewer.ui.theme.AccentBlue
 import com.eroldizdar.mediaviewer.ui.theme.AccentCyan
 import com.eroldizdar.mediaviewer.ui.theme.AccentRed
@@ -155,16 +159,25 @@ fun MediaViewerScreen(
     // Image live transform states
     var imageRotation by remember { mutableFloatStateOf(0f) }
     var isImageFlipped by remember { mutableStateOf(false) }
+    var isSavingTransform by remember { mutableStateOf(false) }
 
     val currentItem = items.getOrNull(pagerState.currentPage) ?: items.first()
 
-    // Reset rotation, flip and zoom when user swipes to a different media / IPTV channel
+    // Reset per-item states when user swipes or current item changes (e.g. after deletion)
     var lastInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var remoteCommandSeq by remember { mutableLongStateOf(0L) }
+    var mediaRemoteCommand by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
-    LaunchedEffect(pagerState.currentPage) {
+    fun sendRemoteCommand(cmd: String) {
+        remoteCommandSeq++
+        mediaRemoteCommand = remoteCommandSeq to cmd
+    }
+
+    LaunchedEffect(pagerState.currentPage, currentItem.uriString) {
         imageRotation = 0f
         isImageFlipped = false
         isCurrentZoomed = false
+        mediaRemoteCommand = null
         controlsVisible = true
         lastInteractionTime = System.currentTimeMillis()
     }
@@ -172,15 +185,15 @@ fun MediaViewerScreen(
     val focusRequester = remember { FocusRequester() }
     val deleteButtonFocusRequester = remember { FocusRequester() }
     val bookmarkButtonFocusRequester = remember { FocusRequester() }
-    val videoControlsFocusRequester = remember { FocusRequester() }
+    val playerControlsFocusRequester = remember { FocusRequester() }
     val filmstripFocusRequester = remember { FocusRequester() }
+    val imageToolbarFocusRequester = remember { FocusRequester() }
     var isRootFocused by remember { mutableStateOf(false) }
-    var pendingFocusTarget by remember { mutableStateOf<String?>(null) } // "TOP", "VIDEO", "FILMSTRIP"
-    var videoRemoteCommand by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var pendingFocusTarget by remember { mutableStateOf<String?>(null) } // "TOP", "PLAYER", "FILMSTRIP", "IMAGE_TOOLS"
 
-    val isCurrentStream = currentItem.uriString.startsWith("http://") ||
-        currentItem.uriString.startsWith("https://") ||
-        currentItem.uriString.startsWith("rtsp://")
+    val isCurrentStream = currentItem.uriString.startsWith("http://", ignoreCase = true) ||
+        currentItem.uriString.startsWith("https://", ignoreCase = true) ||
+        currentItem.uriString.startsWith("rtsp://", ignoreCase = true)
 
     // Smart BackHandler: close open menus/overlays/controls first; exit viewer only when screen is already clean
     BackHandler {
@@ -222,8 +235,9 @@ fun MediaViewerScreen(
                         if (isCurrentStream) bookmarkButtonFocusRequester.requestFocus()
                         else deleteButtonFocusRequester.requestFocus()
                     }
-                    "VIDEO" -> videoControlsFocusRequester.requestFocus()
+                    "PLAYER" -> playerControlsFocusRequester.requestFocus()
                     "FILMSTRIP" -> filmstripFocusRequester.requestFocus()
+                    "IMAGE_TOOLS" -> imageToolbarFocusRequester.requestFocus()
                 }
             } catch (_: Exception) {}
         } else if (!controlsVisible) {
@@ -238,10 +252,18 @@ fun MediaViewerScreen(
         showViewerSettingsDialog || showAdjustmentSheet || showUpscaleDialog ||
         showCropDialog || showTrimSheet
 
-    // Auto-hide controls & overlay bars after 4 seconds of inactivity during Video / IPTV playback
-    LaunchedEffect(controlsVisible, lastInteractionTime, pagerState.currentPage, anyModalOpen, currentItem.mediaType, isCurrentStream) {
+    // Auto-hide controls & overlay bars after inactivity during Video / IPTV playback
+    LaunchedEffect(
+        controlsVisible,
+        lastInteractionTime,
+        pagerState.currentPage,
+        anyModalOpen,
+        showPlaylistFilmstrip,
+        currentItem.mediaType,
+        isCurrentStream
+    ) {
         if (controlsVisible && !anyModalOpen && (currentItem.mediaType == MediaType.VIDEO || isCurrentStream)) {
-            delay(4000L)
+            delay(if (showPlaylistFilmstrip) 8000L else 4000L)
             controlsVisible = false
         }
     }
@@ -269,6 +291,7 @@ fun MediaViewerScreen(
             }
             .onKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
+                    if (anyModalOpen) return@onKeyEvent false
                     val keyCode = event.nativeKeyEvent.keyCode
 
                     // Global remote shortcuts (work whether root or toolbar is focused)
@@ -294,23 +317,23 @@ fun MediaViewerScreen(
                         AndroidKeyEvent.KEYCODE_MEDIA_PLAY,
                         AndroidKeyEvent.KEYCODE_MEDIA_PAUSE,
                         AndroidKeyEvent.KEYCODE_SPACE -> {
-                            if (currentItem.mediaType == MediaType.VIDEO) {
+                            if (currentItem.mediaType == MediaType.VIDEO || currentItem.mediaType == MediaType.AUDIO) {
                                 controlsVisible = true
-                                videoRemoteCommand = System.currentTimeMillis() to "PLAY_PAUSE"
+                                sendRemoteCommand("PLAY_PAUSE")
                                 return@onKeyEvent true
                             }
                         }
                         AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            if (currentItem.mediaType == MediaType.VIDEO) {
+                            if (currentItem.mediaType == MediaType.VIDEO || currentItem.mediaType == MediaType.AUDIO) {
                                 controlsVisible = true
-                                videoRemoteCommand = System.currentTimeMillis() to "SEEK_FORWARD"
+                                sendRemoteCommand("SEEK_FORWARD")
                                 return@onKeyEvent true
                             }
                         }
                         AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            if (currentItem.mediaType == MediaType.VIDEO) {
+                            if (currentItem.mediaType == MediaType.VIDEO || currentItem.mediaType == MediaType.AUDIO) {
                                 controlsVisible = true
-                                videoRemoteCommand = System.currentTimeMillis() to "SEEK_BACKWARD"
+                                sendRemoteCommand("SEEK_BACKWARD")
                                 return@onKeyEvent true
                             }
                         }
@@ -335,13 +358,15 @@ fun MediaViewerScreen(
                     }
 
                     // Only intercept D-pad navigation when the viewer root itself holds focus.
-                    // When a toolbar button, video control, or filmstrip card has focus, let Compose handle D-pad focus traversal.
+                    // When a toolbar button, player control, or filmstrip card has focus, let Compose handle D-pad traversal.
                     if (!isRootFocused) {
                         return@onKeyEvent false
                     }
 
                     when (keyCode) {
-                        AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        AndroidKeyEvent.KEYCODE_DPAD_CENTER,
+                        AndroidKeyEvent.KEYCODE_ENTER,
+                        AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                             controlsVisible = !controlsVisible
                             if (!controlsVisible) showPlaylistFilmstrip = false
                             true
@@ -378,27 +403,44 @@ fun MediaViewerScreen(
                             true
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
-                            if (currentItem.mediaType == MediaType.VIDEO) {
-                                if (!controlsVisible || showPlaylistFilmstrip) {
-                                    showPlaylistFilmstrip = false
-                                    controlsVisible = true
-                                    pendingFocusTarget = "VIDEO"
-                                } else {
-                                    try {
-                                        videoControlsFocusRequester.requestFocus()
-                                    } catch (_: Exception) {
-                                        pendingFocusTarget = "VIDEO"
+                            when {
+                                currentItem.mediaType == MediaType.VIDEO || currentItem.mediaType == MediaType.AUDIO -> {
+                                    if (!controlsVisible || showPlaylistFilmstrip) {
+                                        showPlaylistFilmstrip = false
+                                        controlsVisible = true
+                                        pendingFocusTarget = "PLAYER"
+                                    } else {
+                                        try {
+                                            playerControlsFocusRequester.requestFocus()
+                                        } catch (_: Exception) {
+                                            pendingFocusTarget = "PLAYER"
+                                        }
                                     }
+                                    true
                                 }
-                                true
-                            } else if (items.size > 1) {
-                                controlsVisible = true
-                                showPlaylistFilmstrip = true
-                                pendingFocusTarget = "FILMSTRIP"
-                                true
-                            } else {
-                                controlsVisible = !controlsVisible
-                                true
+                                currentItem.mediaType == MediaType.IMAGE && isAdvancedMode -> {
+                                    if (!controlsVisible) {
+                                        controlsVisible = true
+                                        pendingFocusTarget = "IMAGE_TOOLS"
+                                    } else {
+                                        try {
+                                            imageToolbarFocusRequester.requestFocus()
+                                        } catch (_: Exception) {
+                                            pendingFocusTarget = "IMAGE_TOOLS"
+                                        }
+                                    }
+                                    true
+                                }
+                                items.size > 1 -> {
+                                    controlsVisible = true
+                                    showPlaylistFilmstrip = true
+                                    pendingFocusTarget = "FILMSTRIP"
+                                    true
+                                }
+                                else -> {
+                                    controlsVisible = !controlsVisible
+                                    true
+                                }
                             }
                         }
                         else -> false
@@ -414,13 +456,14 @@ fun MediaViewerScreen(
             key = { page -> "${page}_${items.getOrNull(page)?.uriString ?: page}" },
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val item = items[page]
+            val item = items.getOrNull(page) ?: return@HorizontalPager
             val isCurrent = page == pagerState.currentPage
 
             when (item.mediaType) {
                 MediaType.IMAGE -> {
                     PhotoView(
                         item = item,
+                        isCurrentPage = isCurrent,
                         rotation = if (isCurrent) imageRotation else 0f,
                         isFlipped = if (isCurrent) isImageFlipped else false,
                         onToggleControls = { controlsVisible = !controlsVisible },
@@ -436,10 +479,11 @@ fun MediaViewerScreen(
                         controlsVisible = controlsVisible && !showPlaylistFilmstrip,
                         onToggleControls = { controlsVisible = !controlsVisible },
                         onTrimClicked = if (isAdvancedMode) { dur ->
+                            sendRemoteCommand("PAUSE")
                             trimTotalDurationMs = dur
                             showTrimSheet = true
                         } else null,
-                        playPauseFocusRequester = if (isCurrent) videoControlsFocusRequester else null,
+                        playPauseFocusRequester = if (isCurrent) playerControlsFocusRequester else null,
                         onDpadUpFromControls = {
                             try { focusRequester.requestFocus() } catch (_: Exception) {}
                         },
@@ -451,13 +495,26 @@ fun MediaViewerScreen(
                                 try { focusRequester.requestFocus() } catch (_: Exception) {}
                             }
                         },
-                        remoteCommand = if (isCurrent) videoRemoteCommand else null
+                        remoteCommand = if (isCurrent) mediaRemoteCommand else null
                     )
                 }
                 MediaType.AUDIO -> {
                     AudioPlayerView(
                         item = item,
-                        isCurrentPage = isCurrent
+                        isCurrentPage = isCurrent,
+                        playPauseFocusRequester = if (isCurrent) playerControlsFocusRequester else null,
+                        onDpadUpFromControls = {
+                            try { focusRequester.requestFocus() } catch (_: Exception) {}
+                        },
+                        onDpadDownFromControls = {
+                            if (items.size > 1) {
+                                showPlaylistFilmstrip = true
+                                pendingFocusTarget = "FILMSTRIP"
+                            } else {
+                                try { focusRequester.requestFocus() } catch (_: Exception) {}
+                            }
+                        },
+                        remoteCommand = if (isCurrent) mediaRemoteCommand else null
                     )
                 }
             }
@@ -486,7 +543,7 @@ fun MediaViewerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Önceki",
+                        contentDescription = stringResource(R.string.previous),
                         tint = Color.White
                     )
                 }
@@ -516,7 +573,7 @@ fun MediaViewerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Sonraki",
+                        contentDescription = stringResource(R.string.next),
                         tint = Color.White
                     )
                 }
@@ -554,14 +611,14 @@ fun MediaViewerScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Geri",
+                            contentDescription = stringResource(R.string.back),
                             tint = Color.White
                         )
                     }
 
                     Image(
                         painter = painterResource(R.drawable.app_logo),
-                        contentDescription = "Media Viewer Logo",
+                        contentDescription = stringResource(R.string.app_name),
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(6.dp))
@@ -611,14 +668,14 @@ fun MediaViewerScreen(
                             try {
                                 context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.share)))
                             } catch (_: Exception) {
-                                Toast.makeText(context, "Paylaşım uygulaması bulunamadı", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, context.getString(R.string.no_share_app), Toast.LENGTH_SHORT).show()
                             }
                         },
                         onDpadDown = returnFocusToRoot
                     ) {
                         Icon(
                             imageVector = Icons.Default.Share,
-                            contentDescription = "Paylaş",
+                            contentDescription = stringResource(R.string.share),
                             tint = Color.White
                         )
                     }
@@ -685,7 +742,7 @@ fun MediaViewerScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
-                                contentDescription = "Diğer",
+                                contentDescription = stringResource(R.string.more),
                                 tint = Color.White
                             )
                         }
@@ -695,7 +752,13 @@ fun MediaViewerScreen(
                             onDismissRequest = { showViewerTopMenu = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text(if (showPlaylistFilmstrip) "Oynatma Şeridini Gizle" else "Oynatma Şeridini Göster") },
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (showPlaylistFilmstrip) R.string.hide_filmstrip else R.string.show_filmstrip
+                                        )
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -711,7 +774,7 @@ fun MediaViewerScreen(
                             )
 
                             DropdownMenuItem(
-                                text = { Text("Medya Bilgileri") },
+                                text = { Text(stringResource(R.string.file_info)) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Info,
@@ -781,8 +844,8 @@ fun MediaViewerScreen(
                             activeItemFocusRequester = filmstripFocusRequester,
                             onDpadUp = {
                                 showPlaylistFilmstrip = false
-                                if (currentItem.mediaType == MediaType.VIDEO) {
-                                    pendingFocusTarget = "VIDEO"
+                                if (currentItem.mediaType == MediaType.VIDEO || currentItem.mediaType == MediaType.AUDIO) {
+                                    pendingFocusTarget = "PLAYER"
                                 } else {
                                     try { focusRequester.requestFocus() } catch (_: Exception) {}
                                 }
@@ -792,69 +855,177 @@ fun MediaViewerScreen(
 
                     // Desktop-matching Image Toolbar (Rotate, Crop, Color Adjust, Upscale) - only in Advanced Mode
                     if (currentItem.mediaType == MediaType.IMAGE && isAdvancedMode) {
+                        val toolbarUp: () -> Unit = {
+                            if (showPlaylistFilmstrip) {
+                                try { filmstripFocusRequester.requestFocus() } catch (_: Exception) {}
+                            } else {
+                                try { focusRequester.requestFocus() } catch (_: Exception) {}
+                            }
+                        }
+                        val toolbarDown: () -> Unit = {
+                            if (!showPlaylistFilmstrip && items.size > 1) {
+                                showPlaylistFilmstrip = true
+                                pendingFocusTarget = "FILMSTRIP"
+                            } else {
+                                try { focusRequester.requestFocus() } catch (_: Exception) {}
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Rotate CCW (Sola 90°)
-                            IconButton(onClick = { imageRotation = (imageRotation - 90f) % 360f }) {
-                                Icon(Icons.AutoMirrored.Filled.RotateLeft, contentDescription = "Sola Döndür", tint = Color.White)
+                            // Rotate CCW (-90°)
+                            ViewerFocusableIconButton(
+                                onClick = { imageRotation = ((imageRotation - 90f) % 360f + 360f) % 360f },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown,
+                                modifier = Modifier.focusRequester(imageToolbarFocusRequester)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.RotateLeft,
+                                    contentDescription = stringResource(R.string.rotate_left),
+                                    tint = Color.White
+                                )
                             }
 
-                            // Rotate CW (Sağa 90°)
-                            IconButton(onClick = { imageRotation = (imageRotation + 90f) % 360f }) {
-                                Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Sağa Döndür", tint = Color.White)
+                            // Rotate CW (+90°)
+                            ViewerFocusableIconButton(
+                                onClick = { imageRotation = ((imageRotation + 90f) % 360f + 360f) % 360f },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                                    contentDescription = stringResource(R.string.rotate_right),
+                                    tint = Color.White
+                                )
                             }
 
-                            // Flip (Aynala)
-                            IconButton(onClick = { isImageFlipped = !isImageFlipped }) {
-                                Icon(Icons.Default.Flip, contentDescription = "Aynala", tint = Color.White)
+                            // Flip Horizontal
+                            ViewerFocusableIconButton(
+                                onClick = { isImageFlipped = !isImageFlipped },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Flip,
+                                    contentDescription = stringResource(R.string.flip_horizontal),
+                                    tint = if (isImageFlipped) AccentCyan else Color.White
+                                )
                             }
 
-                            // Crop (Kırp)
-                            IconButton(onClick = { showCropDialog = true }) {
-                                Icon(Icons.Default.Crop, contentDescription = "Kırp", tint = Color.White)
+                            // Crop
+                            ViewerFocusableIconButton(
+                                onClick = { showCropDialog = true },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Crop,
+                                    contentDescription = stringResource(R.string.crop),
+                                    tint = Color.White
+                                )
                             }
 
-                            // Adjustments (Renk / Işık Ayarları)
-                            IconButton(onClick = { showAdjustmentSheet = true }) {
-                                Icon(Icons.Default.Palette, contentDescription = "Renk Ayarları", tint = AccentCyan)
+                            // Color / Light Adjustments
+                            ViewerFocusableIconButton(
+                                onClick = { showAdjustmentSheet = true },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Palette,
+                                    contentDescription = stringResource(R.string.color_adjustments),
+                                    tint = AccentCyan
+                                )
                             }
 
-                            // HD Upscale (HD Yap)
-                            IconButton(onClick = { showUpscaleDialog = true }) {
-                                Icon(Icons.Default.HighQuality, contentDescription = "HD Büyüt", tint = AccentBlue)
+                            // HD Upscale
+                            ViewerFocusableIconButton(
+                                onClick = { showUpscaleDialog = true },
+                                onDpadUp = toolbarUp,
+                                onDpadDown = toolbarDown
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.HighQuality,
+                                    contentDescription = stringResource(R.string.hd_upscale),
+                                    tint = AccentBlue
+                                )
                             }
 
-                            // If rotated or flipped, show quick Save button
+                            // Quick Save button when rotated or flipped
                             if (imageRotation != 0f || isImageFlipped) {
-                                IconButton(
+                                ViewerFocusableIconButton(
+                                    enabled = !isSavingTransform,
                                     onClick = {
+                                        if (isSavingTransform) return@ViewerFocusableIconButton
+                                        isSavingTransform = true
+                                        val targetItem = currentItem
+                                        val targetRotation = imageRotation
+                                        val targetFlipped = isImageFlipped
                                         scope.launch {
-                                            val bmp = ImageEditor.loadBitmapFromUri(context, currentItem.uri, 3000)
-                                            if (bmp != null) {
-                                                var transformed = bmp
-                                                if (imageRotation != 0f) {
-                                                    transformed = ImageEditor.rotateBitmap(transformed, imageRotation)
+                                            var original: Bitmap? = null
+                                            var flipped: Bitmap? = null
+                                            var rotated: Bitmap? = null
+                                            try {
+                                                original = ImageEditor.loadBitmapFromUri(context, targetItem.uri, 3000)
+                                                if (original != null) {
+                                                    // Apply flip BEFORE rotate to match Compose graphicsLayer (Rotate * Scale)
+                                                    var transformed: Bitmap = original
+                                                    if (targetFlipped) {
+                                                        flipped = ImageEditor.flipBitmap(transformed, true)
+                                                        transformed = flipped
+                                                    }
+                                                    if (targetRotation != 0f) {
+                                                        rotated = ImageEditor.rotateBitmap(transformed, targetRotation)
+                                                        transformed = rotated
+                                                    }
+                                                    val savedUri = ImageEditor.saveBitmap(context, transformed, targetItem.name, "_rotated")
+                                                    if (savedUri != null) {
+                                                        Toast.makeText(context, context.getString(R.string.saved_to_gallery), Toast.LENGTH_SHORT).show()
+                                                        imageRotation = 0f
+                                                        isImageFlipped = false
+                                                        onModified()
+                                                    } else {
+                                                        Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } else {
+                                                    Toast.makeText(context, context.getString(R.string.image_load_failed), Toast.LENGTH_SHORT).show()
                                                 }
-                                                if (isImageFlipped) {
-                                                    transformed = ImageEditor.flipBitmap(transformed, true)
+                                            } catch (_: OutOfMemoryError) {
+                                                Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, context.getString(R.string.failed_to_save), Toast.LENGTH_SHORT).show()
+                                            } finally {
+                                                if (rotated != null && rotated !== flipped && rotated !== original && !rotated.isRecycled) {
+                                                    rotated.recycle()
                                                 }
-                                                val savedUri = ImageEditor.saveBitmap(context, transformed, currentItem.name, "_rotated")
-                                                if (savedUri != null) {
-                                                    Toast.makeText(context, "Döndürülmüş fotoğraf kaydedildi!", Toast.LENGTH_SHORT).show()
-                                                    imageRotation = 0f
-                                                    isImageFlipped = false
-                                                    onModified()
+                                                if (flipped != null && flipped !== original && !flipped.isRecycled) {
+                                                    flipped.recycle()
                                                 }
+                                                if (original != null && !original.isRecycled) {
+                                                    original.recycle()
+                                                }
+                                                isSavingTransform = false
                                             }
                                         }
-                                    }
+                                    },
+                                    onDpadUp = toolbarUp,
+                                    onDpadDown = toolbarDown
                                 ) {
-                                    Icon(Icons.Default.Save, contentDescription = "Kaydet", tint = AccentBlue)
+                                    if (isSavingTransform) {
+                                        CircularProgressIndicator(color = AccentBlue, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Save,
+                                            contentDescription = stringResource(R.string.save),
+                                            tint = AccentBlue
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -875,7 +1046,7 @@ fun MediaViewerScreen(
             SettingsDialog(
                 onDismiss = { showViewerSettingsDialog = false },
                 onLanguageSelected = { showViewerSettingsDialog = false },
-                onCheckUpdates = {}
+                onCheckUpdates = null
             )
         }
 
@@ -898,7 +1069,7 @@ fun MediaViewerScreen(
                             showDeleteDialog = false
                             onDelete(currentItem)
                         },
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = AccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRed)
                     ) {
                         Text(stringResource(R.string.delete))
                     }
@@ -953,8 +1124,10 @@ fun MediaViewerScreen(
 @Composable
 private fun ViewerFocusableIconButton(
     onClick: () -> Unit,
-    onDpadDown: () -> Unit,
+    onDpadDown: () -> Unit = {},
+    onDpadUp: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     isDestructive: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -964,6 +1137,7 @@ private fun ViewerFocusableIconButton(
 
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .clip(CircleShape)
             .background(if (isFocused) bgColor else Color.Transparent)
@@ -974,14 +1148,21 @@ private fun ViewerFocusableIconButton(
             )
             .onFocusChanged { isFocused = it.isFocused }
             .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
-                    event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_DOWN
-                ) {
-                    onDpadDown()
-                    true
-                } else {
-                    false
-                }
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.nativeKeyEvent.keyCode) {
+                        AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                            onDpadDown()
+                            true
+                        }
+                        AndroidKeyEvent.KEYCODE_DPAD_UP -> {
+                            if (onDpadUp != null) {
+                                onDpadUp()
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                } else false
             },
         content = content
     )

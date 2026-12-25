@@ -22,6 +22,12 @@ from PySide6.QtWidgets import (
     QFrame,
 )
 
+from app.image_loader import DIRECT_WRITABLE_EXTS, save_qimage
+from app.localization import get_localization
+
+
+_ACTIVE_UPSCALE_WORKERS: set[QThread] = set()
+
 
 def perform_smart_hd_upscale(
     image: QImage,
@@ -30,13 +36,19 @@ def perform_smart_hd_upscale(
     denoise: bool = False,
 ) -> QImage:
     """Upscale QImage using Lanczos-4 interpolation, edge sharpening, and optional denoising."""
+    if image is None or image.isNull() or image.width() <= 0 or image.height() <= 0:
+        raise ValueError("Invalid source image")
+
     if image.format() != QImage.Format.Format_ARGB32:
         image = image.convertToFormat(QImage.Format.Format_ARGB32)
     w, h = image.width(), image.height()
     bpl = image.bytesPerLine()
     raw = image.bits()
     arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, bpl))
-    bgr = arr[:, : w * 4].reshape((h, w, 4))[:, :, :3].copy()
+    bgra = arr[:, : w * 4].reshape((h, w, 4))
+    bgr = np.ascontiguousarray(bgra[:, :, :3])
+    alpha = np.ascontiguousarray(bgra[:, :, 3])
+    has_alpha = bool(np.any(alpha < 255))
 
     if denoise:
         bgr = cv2.bilateralFilter(bgr, 7, 40, 40)
@@ -52,15 +64,21 @@ def perform_smart_hd_upscale(
         up = cv2.addWeighted(up, 1.45, blurred, -0.45, 0)
         up = np.clip(up, 0, 255).astype(np.uint8)
 
-    # Convert back to RGBA QImage
-    rgba = cv2.cvtColor(up, cv2.COLOR_BGR2RGBA)
+    # 3. Preserve transparency without ringing artifacts
+    out_bgra = np.empty((new_h, new_w, 4), dtype=np.uint8)
+    out_bgra[:, :, :3] = up
+    if has_alpha:
+        out_bgra[:, :, 3] = cv2.resize(alpha, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        out_bgra[:, :, 3] = 255
+
     return QImage(
-        rgba.data, new_w, new_h, new_w * 4, QImage.Format.Format_RGBA8888
+        out_bgra.data, new_w, new_h, new_w * 4, QImage.Format.Format_ARGB32
     ).copy()
 
 
 class UpscaleWorker(QThread):
-    finished = Signal(bool, str, object)  # success, message, QImage
+    upscale_finished = Signal(bool, str, object)  # success, message, QImage
 
     def __init__(
         self,
@@ -71,12 +89,18 @@ class UpscaleWorker(QThread):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self._image = image
+        self._image = image.copy()
         self._scale = scale_factor
         self._sharpen = sharpen
         self._denoise = denoise
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
 
     def run(self) -> None:
+        if self._cancelled:
+            return
         try:
             res = perform_smart_hd_upscale(
                 self._image,
@@ -84,9 +108,11 @@ class UpscaleWorker(QThread):
                 self._sharpen,
                 self._denoise,
             )
-            self.finished.emit(True, "Tamamlandı", res)
+            if not self._cancelled:
+                self.upscale_finished.emit(True, "OK", res)
         except Exception as e:
-            self.finished.emit(False, str(e), None)
+            if not self._cancelled:
+                self.upscale_finished.emit(False, str(e), None)
 
 
 class UpscaleDialog(QDialog):
@@ -96,12 +122,16 @@ class UpscaleDialog(QDialog):
 
     def __init__(self, current_image: QImage, current_path: Optional[Path], parent=None) -> None:
         super().__init__(parent)
+        self._is_tr = get_localization().current_language == "tr"
         self._source_image = current_image
         self._source_path = current_path
         self._worker: Optional[UpscaleWorker] = None
         self._result_image: Optional[QImage] = None
+        self._save_target_path: Optional[Path] = None
 
-        self.setWindowTitle("Resmi HD Yap & Büyüt (Smart Upscaling)")
+        self.setWindowTitle(
+            self._tr("Resmi HD Yap & Büyüt (Smart Upscaling)", "Smart HD Photo Upscaling")
+        )
         self.setFixedWidth(460)
 
         self.setStyleSheet(
@@ -172,13 +202,19 @@ class UpscaleDialog(QDialog):
         layout.setSpacing(14)
 
         # Title & Description
-        title = QLabel("🖼️  Resmi HD / 4K Çözünürlüğe Yükselt")
+        title = QLabel(
+            self._tr("🖼️  Resmi HD / 4K Çözünürlüğe Yükselt", "🖼️  Upscale Photo to HD / 4K")
+        )
         title.setStyleSheet("font-size: 16px; font-weight: bold; color: #89b4fa;")
         layout.addWidget(title)
 
         desc = QLabel(
-            "Lanczos-4 algoritması ve kenar keskinleştirme filtreleri kullanarak "
-            "fotoğrafın piksellerini bozmadan detaylı ve net şekilde büyütür."
+            self._tr(
+                "Lanczos-4 algoritması ve kenar keskinleştirme filtreleri kullanarak "
+                "fotoğrafın piksellerini bozmadan detaylı ve net şekilde büyütür.",
+                "Upscales photos crisply using Lanczos-4 resampling and edge sharpening "
+                "filters while preserving fine details.",
+            )
         )
         desc.setStyleSheet("color: #a6adc8; font-size: 12px; line-height: 1.4;")
         desc.setWordWrap(True)
@@ -193,34 +229,59 @@ class UpscaleDialog(QDialog):
         )
         info_layout = QVBoxLayout(info_frame)
         info_layout.setContentsMargins(8, 6, 8, 6)
-        
-        cur_lbl = QLabel(f"<b>Mevcut Boyut:</b> {w} × {h} px  <span style='color: #89b4fa;'>({mp:.2f} Megapiksel)</span>")
+
+        cur_lbl = QLabel(
+            self._tr(
+                f"<b>Mevcut Boyut:</b> {w} × {h} px  <span style='color: #89b4fa;'>({mp:.2f} Megapiksel)</span>",
+                f"<b>Current Size:</b> {w} × {h} px  <span style='color: #89b4fa;'>({mp:.2f} Megapixels)</span>",
+            )
+        )
         info_layout.addWidget(cur_lbl)
         layout.addWidget(info_frame)
 
         # Scale options
-        scale_title = QLabel("<b>Büyütme Oranı:</b>")
+        scale_title = QLabel(self._tr("<b>Büyütme Oranı:</b>", "<b>Scale Factor:</b>"))
         layout.addWidget(scale_title)
 
         self._btn_group = QButtonGroup(self)
-        self._radio_2x = QRadioButton(f"2x HD Büyütme  →  {w * 2} × {h * 2} px  (Tavsiye Edilen)")
+        self._radio_2x = QRadioButton(
+            self._tr(
+                f"2x HD Büyütme  →  {w * 2} × {h * 2} px  (Tavsiye Edilen)",
+                f"2x HD Upscale  →  {w * 2} × {h * 2} px  (Recommended)",
+            )
+        )
         self._radio_2x.setChecked(True)
         self._btn_group.addButton(self._radio_2x, 2)
         layout.addWidget(self._radio_2x)
 
-        self._radio_4x = QRadioButton(f"4x Ultra HD Büyütme  →  {w * 4} × {h * 4} px  (Büyük Ekranlar/Baskı)")
+        self._radio_4x = QRadioButton(
+            self._tr(
+                f"4x Ultra HD Büyütme  →  {w * 4} × {h * 4} px  (Büyük Ekranlar/Baskı)",
+                f"4x Ultra HD Upscale  →  {w * 4} × {h * 4} px  (Large Displays / Print)",
+            )
+        )
         self._btn_group.addButton(self._radio_4x, 4)
         layout.addWidget(self._radio_4x)
 
         # Options checkboxes
-        opt_title = QLabel("<b>İyileştirme Seçenekleri:</b>")
+        opt_title = QLabel(self._tr("<b>İyileştirme Seçenekleri:</b>", "<b>Enhancement Options:</b>"))
         layout.addWidget(opt_title)
 
-        self._chk_sharpen = QCheckBox("Akıllı Kenar Keskinleştirme (Unsharp Mask) Uygula")
+        self._chk_sharpen = QCheckBox(
+            self._tr(
+                "Akıllı Kenar Keskinleştirme (Unsharp Mask) Uygula",
+                "Apply Smart Edge Sharpening (Unsharp Mask)",
+            )
+        )
         self._chk_sharpen.setChecked(True)
         layout.addWidget(self._chk_sharpen)
 
-        self._chk_denoise = QCheckBox("Parazit ve Kumlanmayı Gider (Denoise)")
+        self._chk_denoise = QCheckBox(
+            self._tr(
+                "Parazit ve Kumlanmayı Gider (Denoise)",
+                "Reduce Noise & Grain (Denoise)",
+            )
+        )
         self._chk_denoise.setChecked(True)
         layout.addWidget(self._chk_denoise)
 
@@ -235,13 +296,13 @@ class UpscaleDialog(QDialog):
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
 
-        cancel_btn = QPushButton("İptal")
+        cancel_btn = QPushButton(self._tr("İptal", "Cancel"))
         cancel_btn.setObjectName("cancelBtn")
         cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(cancel_btn)
 
-        self._start_btn = QPushButton("💾  HD Olarak Kaydet...")
+        self._start_btn = QPushButton(self._tr("💾  HD Olarak Kaydet...", "💾  Save as HD..."))
         self._start_btn.setObjectName("accentBtn")
         self._start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._start_btn.clicked.connect(self._start_upscaling)
@@ -249,56 +310,83 @@ class UpscaleDialog(QDialog):
 
         layout.addLayout(btn_layout)
 
+    def _tr(self, tr_text: str, en_text: str) -> str:
+        return tr_text if self._is_tr else en_text
+
     def _start_upscaling(self) -> None:
         scale = 2 if self._radio_2x.isChecked() else 4
         sharpen = self._chk_sharpen.isChecked()
         denoise = self._chk_denoise.isChecked()
 
         # Ask save file path first
-        default_name = "resim_HD.png"
-        default_dir = ""
+        default_name = f"image_{scale}x_HD.png" if not self._is_tr else f"resim_{scale}x_HD.png"
+        default_dir = default_name
         if self._source_path:
-            default_name = f"{self._source_path.stem}_{scale}x_HD{self._source_path.suffix}"
+            ext = self._source_path.suffix.lower()
+            target_ext = self._source_path.suffix if ext in DIRECT_WRITABLE_EXTS else ".png"
+            default_name = f"{self._source_path.stem}_{scale}x_HD{target_ext}"
             default_dir = str(self._source_path.parent / default_name)
 
         save_path, _ = QFileDialog.getSaveFileName(
             self,
-            "HD Fotoğrafı Kaydet",
+            self._tr("HD Fotoğrafı Kaydet", "Save HD Photo"),
             default_dir,
-            "PNG Dosyası (*.png);;JPEG Dosyası (*.jpg *.jpeg);;Tüm Dosyalar (*)",
+            self._tr(
+                "PNG Dosyası (*.png);;JPEG Dosyası (*.jpg *.jpeg);;WebP Dosyası (*.webp);;Tüm Dosyalar (*)",
+                "PNG File (*.png);;JPEG File (*.jpg *.jpeg);;WebP File (*.webp);;All Files (*)",
+            ),
         )
         if not save_path:
             return
 
-        self._save_target_path = Path(save_path)
+        target = Path(save_path)
+        if not target.suffix:
+            target = target.with_suffix(".png")
+        self._save_target_path = target
         self._start_btn.setEnabled(False)
-        self._start_btn.setText("İşleniyor...")
+        self._start_btn.setText(self._tr("İşleniyor...", "Processing..."))
         self._progress.setVisible(True)
 
-        self._worker = UpscaleWorker(
+        worker = UpscaleWorker(
             self._source_image,
             scale,
             sharpen,
             denoise,
-            parent=self,
+            parent=None,
         )
-        self._worker.finished.connect(self._on_upscale_finished)
-        self._worker.start()
+        _ACTIVE_UPSCALE_WORKERS.add(worker)
+        worker.upscale_finished.connect(self._on_upscale_finished)
+
+        def _cleanup_worker(w=worker) -> None:
+            _ACTIVE_UPSCALE_WORKERS.discard(w)
+            try:
+                if self._worker is w:
+                    self._worker = None
+            except RuntimeError:
+                pass
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup_worker)
+        self._worker = worker
+        worker.start()
 
     def _on_upscale_finished(self, success: bool, msg: str, result_image: Optional[QImage]) -> None:
         self._progress.setVisible(False)
         self._start_btn.setEnabled(True)
-        self._start_btn.setText("💾  HD Olarak Kaydet...")
+        self._start_btn.setText(self._tr("💾  HD Olarak Kaydet...", "💾  Save as HD..."))
 
-        if success and result_image is not None:
-            # Save image
-            saved = result_image.save(str(self._save_target_path))
+        if success and result_image is not None and self._save_target_path is not None:
+            saved = save_qimage(result_image, self._save_target_path, quality=92)
             if saved:
                 reply = QMessageBox.question(
                     self,
-                    "HD İyileştirme Tamamlandı",
-                    f"Fotoğraf başarıyla HD olarak büyütüldü ve kaydedildi:\n{self._save_target_path.name}\n\n"
-                    "Yeni HD fotoğrafı şimdi görüntüleyicide açmak ister misiniz?",
+                    self._tr("HD İyileştirme Tamamlandı", "HD Upscaling Complete"),
+                    self._tr(
+                        f"Fotoğraf başarıyla HD olarak büyütüldü ve kaydedildi:\n{self._save_target_path.name}\n\n"
+                        "Yeni HD fotoğrafı şimdi görüntüleyicide açmak ister misiniz?",
+                        f"Photo was successfully upscaled and saved:\n{self._save_target_path.name}\n\n"
+                        "Do you want to open the new HD photo now?",
+                    ),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -306,6 +394,34 @@ class UpscaleDialog(QDialog):
                 if reply == QMessageBox.StandardButton.Yes:
                     self.upscaled_image_ready.emit(str(self._save_target_path))
             else:
-                QMessageBox.critical(self, "Hata", "Dosya diske kaydedilemedi.")
+                QMessageBox.critical(
+                    self,
+                    self._tr("Hata", "Error"),
+                    self._tr("Dosya diske kaydedilemedi.", "Failed to save file to disk."),
+                )
         else:
-            QMessageBox.critical(self, "Hata", f"HD büyütme işlemi başarısız oldu:\n{msg}")
+            QMessageBox.critical(
+                self,
+                self._tr("Hata", "Error"),
+                self._tr(
+                    f"HD büyütme işlemi başarısız oldu:\n{msg}",
+                    f"HD upscaling failed:\n{msg}",
+                ),
+            )
+
+    def _detach_worker(self) -> None:
+        if self._worker is not None:
+            try:
+                self._worker.cancel()
+                self._worker.upscale_finished.disconnect(self._on_upscale_finished)
+            except Exception:
+                pass
+            self._worker = None
+
+    def done(self, r: int) -> None:
+        self._detach_worker()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self._detach_worker()
+        super().closeEvent(event)
