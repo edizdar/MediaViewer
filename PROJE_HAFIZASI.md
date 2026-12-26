@@ -1,5 +1,5 @@
 # PROJE HAFIZASI — Media Viewer
-Son güncelleme: 2026-12-25 | Sürüm: v1.6.1 | Branch: main
+Son güncelleme: 2026-12-26 | Sürüm: v1.6.2 | Branch: main
 
 ## 1. Amaç
 Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, animasyon, video, ses ve IPTV/RTSP/M3U yayınlarını görüntüleyen hızlı ve taşınabilir medya uygulaması. Geliştirici: Erol Dizdar (https://www.eroldizdar.tr). Lisans: MIT.
@@ -21,13 +21,15 @@ Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, 
 | `app/video_player.py` | Video/IPTV oynatma, `_AudioOverlay` kartı, `_FFmpegFallbackWorker`, kayıt, trim |
 | `app/file_manager.py` | Genişletilmiş uzantı listeleri, dizin gezinme, TR/EN dosya filtresi |
 | `app/main_window.py` | Ana pencere, kısayollar (`Space`, `,`, `.`), mod/dil/güncelleme yönetimi |
-| `app/localization.py` | TR/EN yerelleştirme (Windows API + POSIX env algılama, 96 anahtar) |
+| `app/localization.py` | TR/EN yerelleştirme (Windows API + POSIX env algılama, 202 anahtar) |
 | `app/updater.py` | GitHub Releases güncelleme kontrolü (Win `.exe` self-update, Linux paket seçimi) |
 | `MediaViewer*.spec` | PyInstaller Windows onefile, onedir ve Linux spec dosyaları |
 | `installer/MediaViewer.iss` | Inno Setup 6 Windows kurulum betiği (`SupportedTypes` kayıtları dahil) |
 | `linux/` | `mediaviewer.desktop`, `build_linux.sh` (`.tar.gz`/`.deb`), `install.sh` |
 | `android/.../util/TiffDecoder.kt` | Saf Kotlin baseline TIFF çözücü (uncompressed/PackBits/LZW, 8/16-bit, CMYK, LE/BE) |
-| `android/.../data/MediaRepository.kt` | MediaStore + `MediaStore.Files` ek tarama, `SIZE > 0` ses filtresi |
+| `android/.../data/MediaRepository.kt` | MediaStore + `MediaStore.Files` ek tarama, `IS_PENDING`/`IS_TRASHED`/`.thumbnails`/okunabilirlik filtresi |
+| `android/.../ui/dialogs/FileBrowserDialog.kt` | Dahili dosya gezgini + yüklü dosya yöneticisi seçici (`OPEN_DOCUMENT`/`GET_CONTENT`) |
+| `.github/workflows/build-linux.yml` | GitHub Actions Ubuntu derlemesi (`.tar.gz` / `.deb`, `v*` tag push) |
 | `version.json` | GitHub release ve indirme bağlantısı metadatası |
 
 ## 4. Alınan Kritik Kararlar
@@ -38,8 +40,8 @@ Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, 
 - Android `TiffDecoder` harici NDK bağımlılığı olmadan saf Kotlin yazıldı; 64 MB bellek / 8192 px sınır ve `options.size` ölçekleme içeriyor.
 
 ## 5. Mevcut Durum
-- Tamamlanan: `v1.6.0` sürüm artışı, JXL/TIFF/HEIC/AVIF/APNG/RAW/3GPP/M4A/OGG/OPUS desteği, GIF/WebP/APNG animasyon oynatma ve tüm karelerde döndürme/kırpma, ses kartı + FFmpeg fallback, Linux paketleme betikleri, Android `TiffDecoder` + `coil-svg` + intent filtreleri, `hata-kontrolu` incelemesi ve tüm Critical/Important düzeltmeler.
-- Yarım kalan: Yok (build + GitHub v1.6.0 yayını sürüyor).
+- Tamamlanan: `v1.6.2` — dahili dosya gezgini & alternatif dosya yöneticisi seçici (`FileBrowserDialog`), boş siyah galeri görsellerinin kök neden düzeltmesi (`IS_PENDING`/`IS_TRASHED`/`.trashed`/`.thumbnails`/AFD okuma kontrolü + Coil `BrokenImage` rozeti), `v1.6.1` kapsamlı hata ayıklama (59 dosya), Linux CI otomasyonu (`v*` tag ile otomatik `.deb`/`.tar.gz`).
+- Yarım kalan: Yok.
 
 ## 6. Bilinen Sorunlar ve Yapılacaklar
 - [ ] Native Linux makinede `linux/build_linux.sh` ve çalışma zamanı testi (`vaapi`/`xdg-open`).

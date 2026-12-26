@@ -127,6 +127,58 @@ class MediaRepository {
             return cleaned.ifEmpty { "media" }
         }
 
+        internal fun isExcludedJunkEntry(name: String?, path: String?): Boolean {
+            val cleanName = name?.trim()
+            if (cleanName.isNullOrEmpty() || cleanName.startsWith(".")) return true
+            if (!path.isNullOrBlank()) {
+                val normalized = path.replace('\\', '/').lowercase(Locale.ROOT)
+                if (
+                    normalized.contains("/.thumbnails/") ||
+                    normalized.contains("/.cache/") ||
+                    normalized.contains("/.trash/") ||
+                    normalized.contains("/android/data/") ||
+                    normalized.contains("/android/obb/")
+                ) {
+                    return true
+                }
+                val segments = normalized.split('/')
+                if (segments.any { it.startsWith(".") }) return true
+            }
+            return false
+        }
+
+        private fun buildValidMediaSelection(): String {
+            val sb = StringBuilder("${MediaStore.MediaColumns.SIZE} > 0")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                sb.append(" AND ${MediaStore.MediaColumns.IS_PENDING} = 0")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                sb.append(" AND ${MediaStore.MediaColumns.IS_TRASHED} = 0")
+            }
+            return sb.toString()
+        }
+
+        private fun isReadableExistingFile(context: Context, uri: Uri, path: String?, verifyAfd: Boolean = false): Boolean {
+            if (!path.isNullOrBlank()) {
+                try {
+                    val f = File(path)
+                    if (f.parentFile?.canRead() == true && (!f.exists() || f.length() <= 0L)) {
+                        return false
+                    }
+                } catch (_: Exception) {}
+            }
+            if (verifyAfd) {
+                return try {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        afd.length != 0L
+                    } ?: false
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            return true
+        }
+
         internal fun inferMimeTypeFromName(name: String, defaultMime: String = "application/octet-stream"): String {
             val cleanName = name.substringBefore('?').substringBefore('#')
             val dotIdx = cleanName.lastIndexOf('.')
@@ -307,7 +359,7 @@ class MediaRepository {
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                null,
+                buildValidMediaSelection(),
                 null,
                 "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
             )?.use { cursor ->
@@ -334,6 +386,15 @@ class MediaRepository {
                     val width = if (widthCol != -1) cursor.getInt(widthCol) else 0
                     val height = if (heightCol != -1) cursor.getInt(heightCol) else 0
                     val path = if (dataCol != -1) cursor.getString(dataCol) else null
+                    if (isExcludedJunkEntry(name, path)) continue
+                    if (!isReadableExistingFile(context, contentUri, path, verifyAfd = false)) continue
+                    if (
+                        width == 0 && height == 0 &&
+                        mime in setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp") &&
+                        path != null && File(path).let { it.exists() && it.length() < 64L }
+                    ) {
+                        continue
+                    }
 
                     result.add(
                         MediaItem(
@@ -391,7 +452,8 @@ class MediaRepository {
                 MediaStore.Files.FileColumns.DATE_MODIFIED,
                 MediaStore.Files.FileColumns.DATA
             )
-            val selection = extensions.joinToString(" OR ") { "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?" }
+            val extSelection = extensions.joinToString(" OR ") { "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?" }
+            val selection = "(${buildValidMediaSelection()}) AND ($extSelection)"
             val selectionArgs = extensions.toTypedArray()
 
             context.contentResolver.query(
@@ -415,16 +477,18 @@ class MediaRepository {
                     if (size <= 0L) continue
                     val date = cursor.getLong(dateCol)
                     val path = if (dataCol != -1) cursor.getString(dataCol) else null
+                    if (isExcludedJunkEntry(name, path)) continue
                     val metaKey = "${name.lowercase()}|$size|$date"
                     val pathKey = path?.lowercase()
                     if ((pathKey != null && seenKeys.contains(pathKey)) || seenKeys.contains(metaKey)) continue
+                    val contentUri = ContentUris.withAppendedId(filesUri, id)
+                    if (!isReadableExistingFile(context, contentUri, path, verifyAfd = true)) continue
                     if (pathKey != null) seenKeys.add(pathKey)
                     seenKeys.add(metaKey)
                     val rawMime = if (mimeCol != -1) cursor.getString(mimeCol) else null
                     val mime = if (rawMime.isNullOrBlank() || rawMime == "application/octet-stream") {
                         inferMimeTypeFromName(name, defaultMime)
                     } else rawMime
-                    val contentUri = ContentUris.withAppendedId(filesUri, id)
                     extras.add(
                         MediaItem(
                             id = id,
@@ -461,7 +525,7 @@ class MediaRepository {
             context.contentResolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 projection,
-                null,
+                buildValidMediaSelection(),
                 null,
                 "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
             )?.use { cursor ->
@@ -490,6 +554,8 @@ class MediaRepository {
                     val width = if (widthCol != -1) cursor.getInt(widthCol) else 0
                     val height = if (heightCol != -1) cursor.getInt(heightCol) else 0
                     val path = if (dataCol != -1) cursor.getString(dataCol) else null
+                    if (isExcludedJunkEntry(name, path)) continue
+                    if (!isReadableExistingFile(context, contentUri, path, verifyAfd = false)) continue
 
                     result.add(
                         MediaItem(
@@ -543,7 +609,7 @@ class MediaRepository {
         )
 
         try {
-            val selection = "${MediaStore.Audio.Media.SIZE} > 0"
+            val selection = buildValidMediaSelection()
 
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -569,6 +635,8 @@ class MediaRepository {
                     val date = cursor.getLong(dateCol)
                     val duration = if (durationCol != -1) cursor.getLong(durationCol) else 0L
                     val path = if (dataCol != -1) cursor.getString(dataCol) else null
+                    if (isExcludedJunkEntry(name, path)) continue
+                    if (!isReadableExistingFile(context, contentUri, path, verifyAfd = false)) continue
 
                     result.add(
                         MediaItem(

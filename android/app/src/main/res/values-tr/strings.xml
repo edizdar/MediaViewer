@@ -180,4 +180,12 @@
     <string name="stream_save_checkbox">Bu akışı kayıtlılara ekle</string>
     <string name="loading">Yükleniyor...</string>
     <string name="file_op_failed">Dosya işlemi başarısız oldu</string>
+    <string name="file_browser_title">Dosya Aç</string>
+    <string name="file_browser_empty">Bu klasörde okunabilir dosya yok</string>
+    <string name="file_browser_up">Üst klasör</string>
+    <string name="file_browser_pick_app">Diğer Uygulama</string>
+    <string name="file_browser_choose_app">Dosya Yöneticisi Seç</string>
+    <string name="file_browser_no_apps">Uygun dosya yöneticisi uygulaması bulunamadı</string>
+    <string name="file_browser_filter_media">Medya</string>
+    <string name="file_browser_filter_all">Tümü</string>
 </resources>

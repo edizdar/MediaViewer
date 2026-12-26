@@ -1,10 +1,10 @@
 {
-  "version": "1.6.1",
-  "tag_name": "v1.6.1",
-  "release_name": "Media Viewer v1.6.1",
-  "changelog": "• Kapsamlı satır satır kod denetimi ve hata ayıklama (masaüstü çekirdek, görüntü/video/ses motorları, Android veri/depo ve Compose arayüzü)\n• Masaüstü: canlı akışta Delete koruması, oynatma listesi sürükle-bırak senkronu, tam ekran durum restorasyonu, iptal edilebilir FFmpeg worker'lar, save_qimage alfa/HEIC/AVIF/JXL/Unicode desteği ve eksiksiz TR/EN (202/202 anahtar)\n• Android: sentetik ID silme riski kaldırıldı, Scoped Storage path traversal koruması, Android 11+ karma toplu silme, HLS .m3u8 düzeltmesi, TiffDecoder OOM/Predictor=2, ImageEditor EXIF/upscale sınırı, ExoPlayer/Compose state sızıntı düzeltmeleri ve 181/181 TR/EN string eşitliği\n• Derleme ve testler: 21/21 py_compile, 95/95 masaüstü regresyon testi, Android 0 hata / 0 Kotlin uyarısı / 9/9 unit test",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer.apk",
-  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer_v1.6.1.exe",
-  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.1/MediaViewer_Setup.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.1"
+  "version": "1.6.2",
+  "tag_name": "v1.6.2",
+  "release_name": "Media Viewer v1.6.2",
+  "changelog": "• Android dahili dosya gezgini (FileBrowserDialog) eklendi: harici uygulama olmadan dahili/SD/USB depolamada gezinme, Medya/Tümü filtresi ve dosya/M3U doğrudan açma\n• 'Diğer Uygulama' seçeneği ile Dizdar Dosya Yöneticisi dahil OPEN_DOCUMENT/GET_CONTENT destekleyen yüklü tüm dosya yöneticilerini seçebilme (<queries> ve ActivityNotFoundException koruması)\n• Boş siyah görsellerin kök nedeni giderildi: MediaStore sorgularına SIZE > 0, IS_PENDING = 0 (API 29+), IS_TRASHED = 0 (API 30+), .trashed/.thumbnails/.cache/Android/data filtresi, silinmiş/okunamayan dosya doğrulaması ve MediaStore.Files AssetFileDescriptor kontrolü eklendi\n• Galeri önizleme iyileştirmesi: Coil 360px boyutlandırma, animasyonlarda crossfade kapatma ve açılamayan görsellerde siyah kutu yerine BrokenImage + uzantı rozeti",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer.apk",
+  "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer_v1.6.2.exe",
+  "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer_Setup.exe",
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.2"
 }

@@ -1,6 +1,8 @@
 package com.eroldizdar.mediaviewer.ui.gallery
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -133,6 +136,7 @@ import com.eroldizdar.mediaviewer.model.MediaItem
 import com.eroldizdar.mediaviewer.model.MediaType
 import com.eroldizdar.mediaviewer.model.MediaTypeFilter
 import com.eroldizdar.mediaviewer.ui.components.BannerAdView
+import com.eroldizdar.mediaviewer.ui.dialogs.FileBrowserDialog
 import com.eroldizdar.mediaviewer.ui.dialogs.NetworkStreamDialog
 import com.eroldizdar.mediaviewer.ui.dialogs.SettingsDialog
 import com.eroldizdar.mediaviewer.ui.theme.AccentAmber
@@ -179,53 +183,54 @@ fun GalleryScreen(
         viewModel.updatePermissionStatus(hasPerms, context)
     }
 
-    // SAF Document Picker launcher ("Dosya Aç")
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.openExternalUri(context, uri)
-        }
-    }
-
     var savedStreams by remember { mutableStateOf(StreamManager.getSavedStreams(context)) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var updateDownloadProgress by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Dedicated M3U / M3U8 Picker: persists read permission & saves to IPTV list permanently
-    val m3uPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {}
-            var displayName = uri.lastPathSegment?.substringAfterLast("/") ?: "IPTV Listesi.m3u"
-            try {
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                    }
-                }
-            } catch (_: Exception) {}
-            StreamManager.saveStream(
-                context = context,
-                name = displayName,
-                url = uri.toString(),
-                type = "M3U DOSYA",
-                bufferMode = "BALANCED"
+    // In-app file browser state & external app result launcher
+    var showFileBrowser by remember { mutableStateOf(false) }
+    var fileBrowserM3uOnly by remember { mutableStateOf(false) }
+
+    fun handlePickedM3uUri(uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
-            savedStreams = StreamManager.getSavedStreams(context)
-            Toast.makeText(context, context.getString(R.string.iptv_playlist_saved), Toast.LENGTH_SHORT).show()
-            viewModel.openExternalUri(context, uri)
+        } catch (_: Exception) {}
+        var displayName = uri.lastPathSegment?.substringAfterLast("/") ?: "IPTV Listesi.m3u"
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+            }
+        } catch (_: Exception) {}
+        StreamManager.saveStream(
+            context = context,
+            name = displayName,
+            url = uri.toString(),
+            type = "M3U DOSYA",
+            bufferMode = "BALANCED"
+        )
+        savedStreams = StreamManager.getSavedStreams(context)
+        Toast.makeText(context, context.getString(R.string.iptv_playlist_saved), Toast.LENGTH_SHORT).show()
+        viewModel.openExternalUri(context, uri)
+    }
+
+    val externalPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri != null) {
+                if (fileBrowserM3uOnly) handlePickedM3uUri(uri) else viewModel.openExternalUri(context, uri)
+            }
         }
     }
 
@@ -471,12 +476,11 @@ fun GalleryScreen(
                         )
                     }
 
-                    // Quick Action: Open File
+                    // Quick Action: Open File (In-app browser + external file manager chooser)
                     IconButton(
                         onClick = {
-                            filePickerLauncher.launch(
-                                arrayOf("image/*", "video/*", "audio/*", "*/*")
-                            )
+                            fileBrowserM3uOnly = false
+                            showFileBrowser = true
                         }
                     ) {
                         Icon(
@@ -680,7 +684,8 @@ fun GalleryScreen(
                             localM3uFiles = state.localM3uFiles,
                             onAddStream = { showStreamDialog = true },
                             onPickM3uFile = {
-                                m3uPickerLauncher.launch(arrayOf("*/*"))
+                                fileBrowserM3uOnly = true
+                                showFileBrowser = true
                             },
                             onOpenSavedStream = { stream ->
                                 val lowerUrl = stream.url.lowercase()
@@ -740,7 +745,8 @@ fun GalleryScreen(
                                 requestRequiredPermissions(permissionLauncher)
                             },
                             onOpenFile = {
-                                filePickerLauncher.launch(arrayOf("*/*"))
+                                fileBrowserM3uOnly = false
+                                showFileBrowser = true
                             }
                         )
                     }
@@ -755,7 +761,8 @@ fun GalleryScreen(
                     state.mediaList.isEmpty() -> {
                         EmptyGalleryContent(
                             onOpenFile = {
-                                filePickerLauncher.launch(arrayOf("*/*"))
+                                fileBrowserM3uOnly = false
+                                showFileBrowser = true
                             }
                         )
                     }
@@ -834,6 +841,33 @@ fun GalleryScreen(
                     }
                 }
             }
+        }
+
+        if (showFileBrowser) {
+            FileBrowserDialog(
+                m3uOnly = fileBrowserM3uOnly,
+                onDismiss = { showFileBrowser = false },
+                onFileSelected = { uri ->
+                    if (fileBrowserM3uOnly) handlePickedM3uUri(uri) else viewModel.openExternalUri(context, uri)
+                },
+                onLaunchExternalIntent = { intent ->
+                    try {
+                        externalPickerLauncher.launch(intent)
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.file_browser_no_apps),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (_: Exception) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.file_browser_no_apps),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            )
         }
 
         if (showStreamDialog) {
@@ -1728,15 +1762,62 @@ private fun MediaThumbnailItem(
     ) {
         when (item.mediaType) {
             MediaType.IMAGE -> {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(item.uri)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                var loadFailed by remember(item.uriString) { mutableStateOf(false) }
+                val lowerName = item.name.lowercase()
+                val isAnimated = lowerName.endsWith(".gif") ||
+                    lowerName.endsWith(".webp") ||
+                    lowerName.endsWith(".apng") ||
+                    lowerName.endsWith(".jxl") ||
+                    item.mimeType.lowercase() in setOf("image/gif", "image/webp", "image/apng", "image/jxl")
+
+                if (loadFailed) {
+                    val extBadge = item.name.substringAfterLast('.', "").uppercase().ifBlank { "IMG" }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(DarkSurfaceElevated)
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BrokenImage,
+                                contentDescription = item.name,
+                                tint = TextMuted,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = extBadge,
+                                color = AccentBlue,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = item.name,
+                                color = TextMuted,
+                                fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(item.uri)
+                            .size(360)
+                            .crossfade(!isAnimated)
+                            .build(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        onError = { loadFailed = true },
+                        onSuccess = { loadFailed = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
             MediaType.VIDEO -> {
                 VideoThumbnailView(item = item)

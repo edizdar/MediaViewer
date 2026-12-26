@@ -180,4 +180,12 @@
     <string name="stream_save_checkbox">Add this stream to bookmarks</string>
     <string name="loading">Loading...</string>
     <string name="file_op_failed">File operation failed</string>
+    <string name="file_browser_title">Open File</string>
+    <string name="file_browser_empty">No readable files in this folder</string>
+    <string name="file_browser_up">Parent folder</string>
+    <string name="file_browser_pick_app">Other App</string>
+    <string name="file_browser_choose_app">Choose File Manager</string>
+    <string name="file_browser_no_apps">No compatible file manager app found</string>
+    <string name="file_browser_filter_media">Media</string>
+    <string name="file_browser_filter_all">All</string>
 </resources>

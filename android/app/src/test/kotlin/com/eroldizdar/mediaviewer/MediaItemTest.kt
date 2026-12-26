@@ -192,4 +192,15 @@ class MediaItemTest {
         assertEquals("DASH", StreamManager.inferStreamType("  https://cdn.test/live.mpd  "))
         assertEquals("RTMP", StreamManager.inferStreamType("rtmp://live.test/app/key"))
     }
+
+    @Test
+    fun testExcludedJunkEntryFilter() {
+        assertTrue(MediaRepository.isExcludedJunkEntry(".trashed-123456.jpg", "/storage/emulated/0/DCIM/.trashed-123456.jpg"))
+        assertTrue(MediaRepository.isExcludedJunkEntry(".nomedia", "/storage/emulated/0/DCIM/.nomedia"))
+        assertTrue(MediaRepository.isExcludedJunkEntry("thumb.jpg", "/storage/emulated/0/DCIM/.thumbnails/thumb.jpg"))
+        assertTrue(MediaRepository.isExcludedJunkEntry("a.png", "/storage/emulated/0/Android/data/com.app/cache/a.png"))
+        assertTrue(MediaRepository.isExcludedJunkEntry("", "/storage/emulated/0/DCIM/Camera/x.jpg"))
+        assertFalse(MediaRepository.isExcludedJunkEntry("IMG_001.jpg", "/storage/emulated/0/DCIM/Camera/IMG_001.jpg"))
+        assertFalse(MediaRepository.isExcludedJunkEntry("photo.jxl", "/storage/emulated/0/Download/photo.jxl"))
+    }
 }
