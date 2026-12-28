@@ -42,6 +42,8 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -265,6 +267,19 @@ fun GalleryScreen(
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var showUpdateBanner by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+    val tabFilters = remember {
+        listOf(
+            MediaTypeFilter.ALL,
+            MediaTypeFilter.PHOTOS,
+            MediaTypeFilter.VIDEOS,
+            MediaTypeFilter.AUDIO,
+            MediaTypeFilter.IPTV
+        )
+    }
+    val pagerState = rememberPagerState(
+        initialPage = tabFilters.indexOf(state.currentFilter).coerceAtLeast(0),
+        pageCount = { tabFilters.size }
+    )
     val gridState = rememberLazyGridState()
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -273,10 +288,24 @@ fun GalleryScreen(
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var isFileOpRunning by remember { mutableStateOf(false) }
 
+    LaunchedEffect(pagerState.settledPage) {
+        val settledFilter = tabFilters.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+        if (settledFilter != state.currentFilter) {
+            if (settledFilter == MediaTypeFilter.IPTV) {
+                savedStreams = StreamManager.getSavedStreams(context)
+            }
+            viewModel.setFilter(settledFilter, context)
+        }
+    }
+
     LaunchedEffect(state.currentFilter) {
         gridState.scrollToItem(0, 0)
         selectionMode = false
         selectedUris = emptySet()
+        val targetPage = tabFilters.indexOf(state.currentFilter)
+        if (targetPage >= 0 && pagerState.currentPage != targetPage) {
+            pagerState.animateScrollToPage(targetPage)
+        }
     }
 
     // Prune stale URIs if mediaList updates while selection mode is active
@@ -669,16 +698,20 @@ fun GalleryScreen(
                 }
             )
 
-            // Content
-            Box(
+            // Content (Swipeable HorizontalPager synchronized with FilterTabBar)
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !selectionMode,
+                beyondViewportPageCount = 0,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
                     .padding(horizontal = 4.dp)
-            ) {
+            ) { page ->
+                val pageFilter = tabFilters[page]
                 when {
-                    state.currentFilter == MediaTypeFilter.IPTV -> {
+                    pageFilter == MediaTypeFilter.IPTV -> {
                         IptvTabContent(
                             savedStreams = savedStreams,
                             localM3uFiles = state.localM3uFiles,
@@ -750,7 +783,7 @@ fun GalleryScreen(
                             }
                         )
                     }
-                    state.isLoading -> {
+                    pageFilter != state.currentFilter || state.isLoading -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -1319,21 +1352,31 @@ private fun FilterTabBar(
     currentFilter: MediaTypeFilter,
     onFilterSelected: (MediaTypeFilter) -> Unit
 ) {
+    val tabScrollState = rememberScrollState()
+    val filters = listOf(
+        MediaTypeFilter.ALL to stringResource(R.string.tab_all),
+        MediaTypeFilter.PHOTOS to stringResource(R.string.tab_photos),
+        MediaTypeFilter.VIDEOS to stringResource(R.string.tab_videos),
+        MediaTypeFilter.AUDIO to stringResource(R.string.tab_audio),
+        MediaTypeFilter.IPTV to stringResource(R.string.tab_iptv)
+    )
+
+    LaunchedEffect(currentFilter, tabScrollState.maxValue) {
+        val idx = filters.indexOfFirst { it.first == currentFilter }
+        if (idx >= 0 && tabScrollState.maxValue > 0 && filters.size > 1) {
+            val targetScroll = (tabScrollState.maxValue * idx) / (filters.size - 1)
+            tabScrollState.animateScrollTo(targetScroll)
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(DarkSurface)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(tabScrollState)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val filters = listOf(
-            MediaTypeFilter.ALL to stringResource(R.string.tab_all),
-            MediaTypeFilter.PHOTOS to stringResource(R.string.tab_photos),
-            MediaTypeFilter.VIDEOS to stringResource(R.string.tab_videos),
-            MediaTypeFilter.AUDIO to stringResource(R.string.tab_audio),
-            MediaTypeFilter.IPTV to stringResource(R.string.tab_iptv)
-        )
 
         filters.forEach { (filter, label) ->
             val isSelected = currentFilter == filter

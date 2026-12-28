@@ -1,10 +1,10 @@
 {
-  "version": "1.6.2",
-  "tag_name": "v1.6.2",
-  "release_name": "Media Viewer v1.6.2",
-  "changelog": "• Android dahili dosya gezgini (FileBrowserDialog) eklendi: harici uygulama olmadan dahili/SD/USB depolamada gezinme, Medya/Tümü filtresi ve dosya/M3U doğrudan açma\n• 'Diğer Uygulama' seçeneği ile Dizdar Dosya Yöneticisi dahil OPEN_DOCUMENT/GET_CONTENT destekleyen yüklü tüm dosya yöneticilerini seçebilme (<queries> ve ActivityNotFoundException koruması)\n• Boş siyah görsellerin kök nedeni giderildi: MediaStore sorgularına SIZE > 0, IS_PENDING = 0 (API 29+), IS_TRASHED = 0 (API 30+), .trashed/.thumbnails/.cache/Android/data filtresi, silinmiş/okunamayan dosya doğrulaması ve MediaStore.Files AssetFileDescriptor kontrolü eklendi\n• Galeri önizleme iyileştirmesi: Coil 360px boyutlandırma, animasyonlarda crossfade kapatma ve açılamayan görsellerde siyah kutu yerine BrokenImage + uzantı rozeti",
-  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer.apk",
+  "version": "1.6.3",
+  "tag_name": "v1.6.3",
+  "release_name": "Media Viewer Android v1.6.3",
+  "changelog": "• Android galeri ekranında parmakla sağa ve sola kaydırarak sekme menüleri (Tümü, Fotoğraflar, Videolar, Sesler, IPTV) arasında geçiş desteği eklendi (HorizontalPager)\n• Sekme kaydırma ve üst çip seçimi çift yönlü senkronize edildi; çoklu seçim modunda yanlışlıkla sekme değişmesini önlemek için kaydırma devre dışı bırakılıyor\n• Yalnızca Android sürümü v1.6.3 (versionCode 29) olarak güncellendi; masaüstü (Windows/Linux) sürümü v1.6.2 olarak bırakıldı",
+  "download_apk_url": "https://github.com/edizdar/MediaViewer/releases/download/android-v1.6.3/MediaViewer.apk",
   "download_exe_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer_v1.6.2.exe",
   "download_setup_url": "https://github.com/edizdar/MediaViewer/releases/download/v1.6.2/MediaViewer_Setup.exe",
-  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/v1.6.2"
+  "release_page_url": "https://github.com/edizdar/MediaViewer/releases/tag/android-v1.6.3"
 }

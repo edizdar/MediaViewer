@@ -3,9 +3,10 @@
 [![GitHub Release](https://img.shields.io/github/v/release/edizdar/MediaViewer?color=3b82f6&logo=github)](https://github.com/edizdar/MediaViewer/releases/latest)
 [![Platform - Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?logo=windows)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
 [![Platform - Linux](https://img.shields.io/badge/Platform-Linux%20x86__64-fcc624?logo=linux&logoColor=black)](#linux-kurulum--build)
-[![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
+[![Platform - Android](https://img.shields.io/badge/Platform-Android%208.0+-3DDC84?logo=android)](https://github.com/edizdar/MediaViewer/releases/download/android-v1.6.3/MediaViewer.apk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-v1.6.2-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.6.2)
+[![Version](https://img.shields.io/badge/PC-v1.6.2-blue)](https://github.com/edizdar/MediaViewer/releases/tag/v1.6.2)
+[![Android Version](https://img.shields.io/badge/Android-v1.6.3-3DDC84)](https://github.com/edizdar/MediaViewer/releases/tag/android-v1.6.3)
 [![Website](https://img.shields.io/badge/Official%20Website-eroldizdar.tr-blue)](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 **Media Viewer**, Windows, Linux ve Android için geliştirilmiş; fotoğraflarınızı, animasyonlarınızı, videolarınızı ve ses dosyalarınızı tek bir çatı altında açıp oynatabileceğiniz modern, sade, hızlı ve taşınabilir bir medya görüntüleyicisidir.
@@ -18,7 +19,7 @@ A fast, lightweight, and modern photo, animation, video, and audio viewer for Wi
 
 - **Windows Kurulum Paketi (Önerilen / Recommended — Hızlı Açılış):** [MediaViewer_Setup.exe](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer_Setup.exe)
 - **Windows Taşınabilir / Portable (.exe):** [MediaViewer.exe](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.exe)
-- **Android Mobil / TV (.apk):** [MediaViewer.apk](https://github.com/edizdar/MediaViewer/releases/latest/download/MediaViewer.apk)
+- **Android Mobil / TV (.apk):** [MediaViewer.apk](https://github.com/edizdar/MediaViewer/releases/download/android-v1.6.3/MediaViewer.apk) (v1.6.3)
 - **Resmi Web Sitesi / Official Webpage:** [eroldizdar.tr/p/mediaviewer.html](https://www.eroldizdar.tr/p/mediaviewer.html)
 
 ---

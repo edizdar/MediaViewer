@@ -1,5 +1,5 @@
 # PROJE HAFIZASI — Media Viewer
-Son güncelleme: 2026-12-26 | Sürüm: v1.6.2 | Branch: main
+Son güncelleme: 2026-12-28 | PC Sürüm: v1.6.2 | Android Sürüm: v1.6.3 (versionCode 29) | Branch: main
 
 ## 1. Amaç
 Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, animasyon, video, ses ve IPTV/RTSP/M3U yayınlarını görüntüleyen hızlı ve taşınabilir medya uygulaması. Geliştirici: Erol Dizdar (https://www.eroldizdar.tr). Lisans: MIT.
@@ -40,7 +40,7 @@ Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, 
 - Android `TiffDecoder` harici NDK bağımlılığı olmadan saf Kotlin yazıldı; 64 MB bellek / 8192 px sınır ve `options.size` ölçekleme içeriyor.
 
 ## 5. Mevcut Durum
-- Tamamlanan: `v1.6.2` — dahili dosya gezgini & alternatif dosya yöneticisi seçici (`FileBrowserDialog`), boş siyah galeri görsellerinin kök neden düzeltmesi (`IS_PENDING`/`IS_TRASHED`/`.trashed`/`.thumbnails`/AFD okuma kontrolü + Coil `BrokenImage` rozeti), `v1.6.1` kapsamlı hata ayıklama (59 dosya), Linux CI otomasyonu (`v*` tag ile otomatik `.deb`/`.tar.gz`).
+- Tamamlanan: Android `v1.6.3` (`android-v1.6.3` etiketi) — galeri ekranında `HorizontalPager` ile parmakla sağa/sola kaydırarak sekme geçişi ve `FilterTabBar` çift yönlü senkronizasyonu (`settledPage`, çoklu seçimde kaydırma kilitli). PC/masaüstü `v1.6.2` olarak korundu. Önceki: `v1.6.2` (dahili dosya gezgini, siyah galeri görseli düzeltmesi), `v1.6.1` (kapsamlı hata ayıklama), Linux CI (`v*` tag).
 - Yarım kalan: Yok.
 
 ## 6. Bilinen Sorunlar ve Yapılacaklar
@@ -52,4 +52,5 @@ Windows, Linux ve Android (mobil + TV Box) için tek çatı altında fotoğraf, 
 - `PROJE_HAFIZASI.md` içinde asla keystore şifresi, API anahtarı veya token yazılmaz.
 - GitHub'da yayınlama yalnızca kullanıcı açıkça isterse yapılır; yayın harici ara düzenlemelerde sürüm artırılmaz.
 - `linux/` altındaki tüm `.sh` ve `.desktop` dosyaları LF satır sonu ile korunmalı.
+- Yalnızca Android sürümü yayınlanırken `android-vX.Y.Z` etiketi ve `--latest=false` kullanılır; böylece `v*` tetiklemeli Linux CI çalışmaz ve PC `/releases/latest` etkilenmez.
 - UI metinlerinde yalnızca `TR` / `EN` etiketleri kullanılır (bayrak emojisi, `GB`/`UK`/`US` yok).
