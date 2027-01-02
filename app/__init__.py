@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from PySide6.QtGui import QIcon
 
-__version__ = "1.6.2"
+__version__ = "1.6.3"
 APP_NAME = "Media Viewer"
 APP_TITLE = f"Media Viewer v{__version__}"
 

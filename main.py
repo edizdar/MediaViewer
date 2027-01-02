@@ -128,7 +128,9 @@ def main() -> None:
     QTimer.singleShot(500, _sync_windows_open_with_registration)
 
     # Open file or stream URL from command line argument after first window paint
-    cli_args = app.arguments()[1:]
+    # Use sys.argv[1:] instead of app.arguments()[1:] because PySide6/Qt on Windows
+    # can corrupt non-ASCII/Turkish characters (e.g. ğ, ş, ı) via ANSI conversion.
+    cli_args = sys.argv[1:]
     if cli_args:
         raw_arg = cli_args[0].strip()
         if is_stream_url(raw_arg):
